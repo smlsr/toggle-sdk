@@ -5,4 +5,3 @@ __pycache__/
 *.egg-info/
 dist/
 build/
-src/ttec_toggle/_build_version.py

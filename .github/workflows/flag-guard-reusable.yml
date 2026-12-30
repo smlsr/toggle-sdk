@@ -110,7 +110,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if git grep -nE 'tgl_(sdk|rly|svc|ing|ofr)_[A-Za-z0-9_]{8,}' -- ':!*.md' ':!*test*' ':!*spec*' ':!*mock*'; then
+          if git grep -nE 'tgl_(sdk|rly|svc|ing|ofr|scim)_[A-Za-z0-9_-]{8,}' -- ':!*.md' ':!*test*' ':!*spec*' ':!*mock*'; then
             echo "::error::Hardcoded Toggle credential detected in repository source"
             exit 1
           fi

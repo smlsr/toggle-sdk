@@ -6,4 +6,3 @@ __pycache__/
 dist/
 build/
 .venv/
-flag_guard/_build_version.py
