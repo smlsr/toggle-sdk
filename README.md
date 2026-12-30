@@ -2,7 +2,7 @@
 
 Automated public client-SDK and static-hygiene linter distribution mirror published from `TTEC-Digital-Humanify/toggle`.
 
-- **Current Release:** `1.0.0.2.e1f4d58` (semver tag `v1.0.2`, Go SDK tag `sdks/go/v1.0.2`, floating major tag `v1`)
+- **Current Release:** `1.0.0.3.4f4ea63` (semver tag `v1.0.3`, Go SDK tag `sdks/go/v1.0.3`, floating major tag `v1`)
 - **Zero Auth Required:** Works directly from external AI coding workers, GitHub Actions, Bitbucket Pipelines, and developer laptops with no `GOPRIVATE`, private git tokens, or registry logins.
 - **Contents:** Thin client SDKs (`sdks/go`, `sdks/web`, `sdks/node`, `sdks/python`), `tools/flag-guard` v2, reusable workflow `.github/workflows/flag-guard-reusable.yml`, and prebuilt verifiable artifacts under `packages/` (verified via `packages/SHA256SUMS`). Contains zero internal Toggle control-plane code, Terraform, or credentials.
 
@@ -12,7 +12,7 @@ Automated public client-SDK and static-hygiene linter distribution mirror publis
 
 ```bash
 (
-  go get github.com/smlsr/toggle-sdk/sdks/go@v1.0.2
+  go get github.com/smlsr/toggle-sdk/sdks/go@v1.0.3
   go get github.com/open-feature/go-sdk@v1.21.0
   go mod edit -replace github.com/nikunjy/rules=github.com/go-feature-flag/rules@v0.0.0-20261213172105-a3e13064ce93
   go mod tidy
@@ -24,29 +24,29 @@ Automated public client-SDK and static-hygiene linter distribution mirror publis
 ### Web / React 19 UI (`@ttec/toggle-web`)
 
 ```bash
-npm install https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.2/packages/ttec-toggle-web-1.0.2.tgz
+npm install https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.3/packages/ttec-toggle-web-1.0.3.tgz
 # Or with pnpm:
-# pnpm add https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.2/packages/ttec-toggle-web-1.0.2.tgz
+# pnpm add https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.3/packages/ttec-toggle-web-1.0.3.tgz
 ```
 
 ### Node.js / BFF (`@ttec/toggle-node`)
 
 ```bash
-npm install https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.2/packages/ttec-toggle-node-1.0.2.tgz
+npm install https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.3/packages/ttec-toggle-node-1.0.3.tgz
 # Or with pnpm:
-# pnpm add https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.2/packages/ttec-toggle-node-1.0.2.tgz
+# pnpm add https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.3/packages/ttec-toggle-node-1.0.3.tgz
 ```
 
 ### Python Backend / ML (`ttec-toggle`)
 
 ```bash
-pip install https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.2/packages/ttec_toggle-1.0.0.2-py3-none-any.whl
+pip install https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.3/packages/ttec_toggle-1.0.0.3-py3-none-any.whl
 ```
 
 ### `flag-guard` v2 CLI & GitHub Actions Reusable Workflow
 
 ```bash
-pip install https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.2/packages/ttec_toggle_flag_guard-1.0.0.2-py3-none-any.whl
+pip install https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.3/packages/ttec_toggle_flag_guard-1.0.0.3-py3-none-any.whl
 flag-guard --version
 ```
 
