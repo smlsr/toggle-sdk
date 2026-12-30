@@ -1,0 +1,33 @@
+{
+  "name": "@ttec/toggle-node",
+  "version": "1.0.1",
+  "description": "Toggle Node/BFF SDK with AsyncLocalStorage scopes, Express/Fastify/Fetch middleware, SSR bootstrap hydration, and OpenTelemetry metrics",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "npm run build",
+    "prepare": "node -e \"const fs=require('fs'),cp=require('child_process'); if (fs.existsSync('node_modules/.bin/tsc')) cp.execFileSync('npm',['run','build'],{stdio:'inherit'});\"",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@opentelemetry/api": "^1.9.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.14.0",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1"
+  }
+}

@@ -1,0 +1,13 @@
+export const VERSION = "1.0.0.1.f679595";
+export const VERSION_HEADER = "X-Toggle-Version";
+export const INSTRUMENTATION_SCOPE_NAME = "@ttec/toggle-node";
+
+const VERSION_PATTERN = /^\d+\.\d+\.\d+\.\d+\.[0-9a-f]{7}$/;
+
+export function validateVersion(version: string): boolean {
+  return VERSION_PATTERN.test(version);
+}
+
+export function userAgent(): string {
+  return `toggle-node/${VERSION}`;
+}

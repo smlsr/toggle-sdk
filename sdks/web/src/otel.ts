@@ -1,0 +1,170 @@
+import { metrics, type Counter, type Histogram, type MeterProvider } from "@opentelemetry/api";
+import { assertNever, type EvaluationReason, type ToggleProviderState } from "./types.js";
+import { INSTRUMENTATION_SCOPE_NAME, VERSION } from "./version.js";
+
+export const METRIC_EVALUATIONS = "toggle.sdk.evaluations";
+export const METRIC_EVALUATION_DURATION = "toggle.sdk.evaluation.duration";
+export const METRIC_PROVIDER_STATE = "toggle.sdk.provider.state";
+
+export interface RecordedWebMetricEvent {
+  readonly flagKey: string;
+  readonly flagSet: string;
+  readonly variant: string;
+  readonly reason: EvaluationReason;
+  readonly errorType: string;
+  readonly flagVersion: string;
+  readonly durationUs: number;
+  readonly sdkVersion: string;
+}
+
+export class ToggleWebMetrics {
+  private readonly flagSet: string;
+  private readonly evaluations: Counter;
+  private readonly duration: Histogram;
+  private readonly otlpEndpoint: string | undefined;
+  private readonly fetchImpl: typeof fetch | undefined;
+  private readonly recentEvents: RecordedWebMetricEvent[] = [];
+  private stateCode = 0;
+
+  constructor(options: {
+    flagSet: string;
+    meterProvider?: MeterProvider;
+    otlpEndpoint?: string;
+    fetchImpl?: typeof fetch;
+  }) {
+    this.flagSet = options.flagSet;
+    this.otlpEndpoint = options.otlpEndpoint;
+    this.fetchImpl = options.fetchImpl;
+    const provider = options.meterProvider ?? metrics.getMeterProvider();
+    const meter = provider.getMeter(INSTRUMENTATION_SCOPE_NAME, VERSION);
+    this.evaluations = meter.createCounter(METRIC_EVALUATIONS, {
+      description: "Total browser feature flag evaluations",
+      unit: "{evaluation}",
+    });
+    this.duration = meter.createHistogram(METRIC_EVALUATION_DURATION, {
+      description: "Browser feature flag evaluation latency in microseconds",
+      unit: "us",
+    });
+    const stateGauge = meter.createObservableGauge(METRIC_PROVIDER_STATE, {
+      description: "Current Toggle Web SDK state (0=off, 1=on, 2=degraded, 3=misconfigured)",
+    });
+    stateGauge.addCallback((observable) => {
+      observable.observe(this.stateCode, {
+        "feature_flag.set.id": this.flagSet,
+        "toggle.sdk.version": VERSION,
+      });
+    });
+  }
+
+  public recordState(state: ToggleProviderState): void {
+    switch (state) {
+      case "off":
+        this.stateCode = 0;
+        break;
+      case "on":
+        this.stateCode = 1;
+        break;
+      case "degraded":
+        this.stateCode = 2;
+        break;
+      case "misconfigured":
+        this.stateCode = 3;
+        break;
+      default:
+        assertNever(state);
+    }
+  }
+
+  public recordEvaluation(event: Omit<RecordedWebMetricEvent, "flagSet" | "sdkVersion">): void {
+    const attrs: Record<string, string> = {
+      "feature_flag.key": event.flagKey,
+      "feature_flag.set.id": this.flagSet,
+      "feature_flag.result.variant": event.variant,
+      "feature_flag.result.reason": event.reason,
+      "toggle.sdk.version": VERSION,
+    };
+    if (event.errorType) {
+      attrs["error.type"] = event.errorType;
+    }
+    if (event.flagVersion) {
+      attrs["feature_flag.version"] = event.flagVersion;
+    }
+
+    this.evaluations.add(1, attrs);
+    this.duration.record(event.durationUs, attrs);
+
+    const fullEvent: RecordedWebMetricEvent = {
+      ...event,
+      flagSet: this.flagSet,
+      sdkVersion: VERSION,
+    };
+    this.recentEvents.push(fullEvent);
+    if (this.recentEvents.length > 200) {
+      this.recentEvents.shift();
+    }
+
+    if (this.otlpEndpoint && this.fetchImpl) {
+      void this.emitOTLPBeacon(attrs, event.durationUs);
+    }
+  }
+
+  public getRecordedEvents(): readonly RecordedWebMetricEvent[] {
+    return [...this.recentEvents];
+  }
+
+  public getStateCode(): number {
+    return this.stateCode;
+  }
+
+  private async emitOTLPBeacon(attrs: Record<string, string>, durationUs: number): Promise<void> {
+    if (!this.otlpEndpoint || !this.fetchImpl) {
+      return;
+    }
+    const nowNs = `${Date.now()}000000`;
+    const otlpAttributes = Object.entries(attrs).map(([key, value]) => ({
+      key,
+      value: { stringValue: value },
+    }));
+    const payload = {
+      resourceMetrics: [
+        {
+          resource: {
+            attributes: [
+              { key: "telemetry.sdk.name", value: { stringValue: INSTRUMENTATION_SCOPE_NAME } },
+              { key: "toggle.sdk.version", value: { stringValue: VERSION } },
+            ],
+          },
+          scopeMetrics: [
+            {
+              scope: { name: INSTRUMENTATION_SCOPE_NAME, version: VERSION },
+              metrics: [
+                {
+                  name: METRIC_EVALUATIONS,
+                  sum: {
+                    dataPoints: [{ asInt: "1", timeUnixNano: nowNs, attributes: otlpAttributes }],
+                    isMonotonic: true,
+                  },
+                },
+                {
+                  name: METRIC_EVALUATION_DURATION,
+                  gauge: {
+                    dataPoints: [{ asDouble: durationUs, timeUnixNano: nowNs, attributes: otlpAttributes }],
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    try {
+      await this.fetchImpl(this.otlpEndpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+    } catch {
+      // Telemetry export failures must never disrupt flag evaluation.
+    }
+  }
+}

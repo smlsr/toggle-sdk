@@ -1,0 +1,216 @@
+name: Toggle flag-guard v2 (Reusable)
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: "Scan mode: 'pr' (git diff) or 'audit' (full repository)"
+        type: string
+        required: false
+        default: "pr"
+      config:
+        description: "Path to .toggle.yaml"
+        type: string
+        required: false
+        default: ".toggle.yaml"
+      manifest:
+        description: "Optional local manifest YAML/JSON path (offline mode when Toggle API is not provisioned)"
+        type: string
+        required: false
+        default: ""
+      base_ref:
+        description: "Git base ref for pr mode (defaults to origin/<base_ref> or origin/main)"
+        type: string
+        required: false
+        default: ""
+      format:
+        description: "Output format: sarif, markdown, json, text, github"
+        type: string
+        required: false
+        default: "sarif"
+      output:
+        description: "Output file path"
+        type: string
+        required: false
+        default: "flag-guard.sarif"
+      on_unavailable:
+        description: "Behavior if Toggle API is unavailable: 'fail' or 'warn' (empty uses flag-guard default)"
+        type: string
+        required: false
+        default: ""
+      upload_report:
+        description: "Upload scan report & code references to Toggle API"
+        type: boolean
+        required: false
+        default: false
+      upload_sarif:
+        description: "Upload SARIF output to GitHub Code Scanning (when format == sarif)"
+        type: boolean
+        required: false
+        default: true
+      sarif_category:
+        description: "GitHub Code Scanning SARIF category"
+        type: string
+        required: false
+        default: "toggle-flag-guard"
+      toggle_api_url:
+        description: "Toggle Control Plane base URL (can also be passed via TOGGLE_API_URL secret)"
+        type: string
+        required: false
+        default: ""
+      toggle_project:
+        description: "Optional Toggle project key override"
+        type: string
+        required: false
+        default: ""
+      sdk_repo:
+        description: "Public Toggle SDK repository hosting flag-guard wheels"
+        type: string
+        required: false
+        default: "smlsr/toggle-sdk"
+      sdk_ref:
+        description: "Git tag/ref on sdk_repo (e.g., v1 or v1.0.1)"
+        type: string
+        required: false
+        default: "v1"
+      flag_guard_wheel_url:
+        description: "Optional explicit HTTPS wheel URL override for ttec-toggle-flag-guard"
+        type: string
+        required: false
+        default: ""
+      python_version:
+        description: "Python version for running flag-guard"
+        type: string
+        required: false
+        default: "3.12"
+    secrets:
+      TOGGLE_API_URL:
+        required: false
+      TOGGLE_SERVICE_KEY:
+        required: false
+      TOGGLE_API_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+  security-events: write
+  pull-requests: write
+
+jobs:
+  flag-guard:
+    name: Toggle flag-guard (${{ inputs.mode }})
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout consumer repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Verify no Toggle SDK credentials leak in source tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git grep -nE 'tgl_(sdk|rly|svc|ing|ofr)_[A-Za-z0-9_]{8,}' -- ':!*.md' ':!*test*' ':!*spec*' ':!*mock*'; then
+            echo "::error::Hardcoded Toggle credential detected in repository source"
+            exit 1
+          fi
+
+      - name: Set up Python ${{ inputs.python_version }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ inputs.python_version }}
+
+      - name: Install ttec-toggle-flag-guard from public toggle-sdk distribution
+        shell: bash
+        env:
+          SDK_REPO: ${{ inputs.sdk_repo }}
+          SDK_REF: ${{ inputs.sdk_ref }}
+          EXPLICIT_WHEEL_URL: ${{ inputs.flag_guard_wheel_url }}
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade --quiet pip pyyaml
+          wheel_url="${EXPLICIT_WHEEL_URL}"
+          if [ -z "${wheel_url}" ]; then
+            manifest_url="https://raw.githubusercontent.com/${SDK_REPO}/${SDK_REF}/packages/release.json"
+            wheel_url="$(python3 -c 'import json, sys, urllib.request; print(json.loads(urllib.request.urlopen(sys.argv[1], timeout=15).read().decode("utf-8"))["packages"]["flag_guard"]["raw_url"])' "${manifest_url}" 2>/dev/null || true)"
+          fi
+          if [ -n "${wheel_url}" ]; then
+            echo "Installing flag-guard from wheel: ${wheel_url}"
+            python -m pip install --quiet "${wheel_url}"
+          else
+            echo "Falling back to public git subdirectory install (${SDK_REPO}@${SDK_REF})"
+            python -m pip install --quiet "git+https://github.com/${SDK_REPO}.git@${SDK_REF}#subdirectory=tools/flag-guard"
+          fi
+          flag-guard --version
+
+      - name: Run flag-guard (${{ inputs.mode }})
+        shell: bash
+        env:
+          MODE: ${{ inputs.mode }}
+          CONFIG_PATH: ${{ inputs.config }}
+          MANIFEST_PATH: ${{ inputs.manifest }}
+          BASE_REF_INPUT: ${{ inputs.base_ref }}
+          PR_BASE_REF: ${{ github.base_ref }}
+          OUTPUT_FORMAT: ${{ inputs.format }}
+          OUTPUT_FILE: ${{ inputs.output }}
+          ON_UNAVAILABLE: ${{ inputs.on_unavailable }}
+          UPLOAD_REPORT: ${{ inputs.upload_report }}
+          TOGGLE_API_URL: ${{ inputs.toggle_api_url || secrets.TOGGLE_API_URL }}
+          TOGGLE_API_TOKEN: ${{ secrets.TOGGLE_API_TOKEN || secrets.TOGGLE_SERVICE_KEY }}
+          TOGGLE_PROJECT: ${{ inputs.toggle_project }}
+          REPO_NAME: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          set -euo pipefail
+          args=("${MODE}" "--format" "${OUTPUT_FORMAT}")
+
+          if [ "${MODE}" = "pr" ]; then
+            base_ref="${BASE_REF_INPUT}"
+            if [ -z "${base_ref}" ]; then
+              base_ref="origin/${PR_BASE_REF:-main}"
+            fi
+            args+=("--base" "${base_ref}")
+          fi
+
+          if [ -n "${CONFIG_PATH}" ] && [ -f "${CONFIG_PATH}" ]; then
+            args+=("--config" "${CONFIG_PATH}")
+          fi
+
+          if [ -n "${MANIFEST_PATH}" ]; then
+            args+=("--source" "manifest" "--manifest" "${MANIFEST_PATH}")
+          elif [ -z "${TOGGLE_API_URL}" ] && [ -f "flags.yaml" ]; then
+            args+=("--source" "manifest" "--manifest" "flags.yaml")
+          fi
+
+          if [ -n "${OUTPUT_FILE}" ]; then
+            args+=("--output" "${OUTPUT_FILE}")
+          fi
+
+          if [ -n "${ON_UNAVAILABLE}" ]; then
+            args+=("--on-unavailable" "${ON_UNAVAILABLE}")
+          fi
+
+          if [ -n "${TOGGLE_PROJECT}" ]; then
+            args+=("--project" "${TOGGLE_PROJECT}")
+          fi
+
+          if [ "${UPLOAD_REPORT}" = "true" ] && [ -n "${TOGGLE_API_URL}" ]; then
+            args+=("--upload-report" "--repo" "${REPO_NAME}" "--commit-sha" "${COMMIT_SHA}")
+            if [ -n "${PR_NUMBER}" ]; then
+              args+=("--pr-number" "${PR_NUMBER}")
+            fi
+            if [ -n "${PR_URL}" ]; then
+              args+=("--pr-url" "${PR_URL}")
+            fi
+          fi
+
+          flag-guard "${args[@]}"
+
+      - name: Upload SARIF report to GitHub Code Scanning
+        if: always() && inputs.upload_sarif && inputs.format == 'sarif' && hashFiles(inputs.output) != ''
+        uses: github/codeql-action/upload-sarif@107d1bed955603d0450c957e04541fd3660ec063 # v3
+        with:
+          sarif_file: ${{ inputs.output }}
+          category: ${{ inputs.sarif_category }}

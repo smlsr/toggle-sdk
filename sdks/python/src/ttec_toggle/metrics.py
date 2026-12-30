@@ -1,0 +1,137 @@
+"""OpenTelemetry metrics and Google Cloud Logging structured JSON formatter."""
+
+from __future__ import annotations
+
+import json
+import logging
+from datetime import datetime, timezone
+from enum import Enum
+from typing import Any
+
+from opentelemetry import metrics as otel_metrics
+from opentelemetry.metrics import MeterProvider
+
+from ttec_toggle.version import INSTRUMENTATION_SCOPE_NAME, VERSION
+
+METRIC_EVALUATIONS = "toggle.sdk.evaluations"
+METRIC_EVALUATION_DURATION = "toggle.sdk.evaluation.duration"
+METRIC_PROVIDER_STATE = "toggle.sdk.provider.state"
+
+
+class State(str, Enum):
+    """Runtime operational state of the Toggle Python SDK."""
+
+    OFF = "off"
+    ON = "on"
+    DEGRADED = "degraded"
+    MISCONFIGURED = "misconfigured"
+
+
+_STATE_CODES: dict[State, int] = {
+    State.OFF: 0,
+    State.ON: 1,
+    State.DEGRADED: 2,
+    State.MISCONFIGURED: 3,
+}
+
+
+class ToggleMetrics:
+    """Emits OpenTelemetry metrics for Toggle SDK evaluations and provider state.
+
+    Never emits targetingKey, tenant, user, email, hash, or flag values as attributes.
+    """
+
+    def __init__(
+        self,
+        flag_set: str,
+        meter_provider: MeterProvider | None = None,
+    ) -> None:
+        self.flag_set = flag_set
+        mp = meter_provider if meter_provider is not None else otel_metrics.get_meter_provider()
+        meter = mp.get_meter(
+            name=INSTRUMENTATION_SCOPE_NAME,
+            version=VERSION,
+        )
+        self._evaluations = meter.create_counter(
+            name=METRIC_EVALUATIONS,
+            unit="{evaluation}",
+            description="Total feature flag evaluations performed by the Toggle Python SDK",
+        )
+        self._duration = meter.create_histogram(
+            name=METRIC_EVALUATION_DURATION,
+            unit="us",
+            description="Feature flag evaluation latency in microseconds",
+        )
+        self._state = meter.create_gauge(
+            name=METRIC_PROVIDER_STATE,
+            description="Current Toggle SDK provider state (0=off, 1=on, 2=degraded, 3=misconfigured)",
+        )
+
+    def record_evaluation(
+        self,
+        *,
+        flag_key: str,
+        variant: str,
+        reason: str,
+        error_type: str = "",
+        flag_version: str = "",
+        duration_us: float = 0.0,
+    ) -> None:
+        attrs: dict[str, str] = {
+            "feature_flag.key": flag_key,
+            "feature_flag.set.id": self.flag_set,
+            "feature_flag.result.variant": variant,
+            "feature_flag.result.reason": reason,
+            "toggle.sdk.version": VERSION,
+        }
+        if error_type:
+            attrs["error.type"] = error_type
+        if flag_version:
+            attrs["feature_flag.version"] = flag_version
+        self._evaluations.add(1, attrs)
+        self._duration.record(duration_us, attrs)
+
+    def record_state(self, state: State) -> None:
+        self._state.set(
+            _STATE_CODES.get(state, -1),
+            {
+                "feature_flag.set.id": self.flag_set,
+                "toggle.sdk.state": state.value,
+                "toggle.sdk.version": VERSION,
+            },
+        )
+
+
+class CloudLoggingFormatter(logging.Formatter):
+    """Formats Python LogRecords as Google Cloud Logging structured JSON."""
+
+    _SEVERITY_MAP = {
+        logging.DEBUG: "DEBUG",
+        logging.INFO: "INFO",
+        logging.WARNING: "WARNING",
+        logging.ERROR: "ERROR",
+        logging.CRITICAL: "CRITICAL",
+    }
+
+    def format(self, record: logging.LogRecord) -> str:
+        labels: dict[str, str] = {"version": VERSION}
+        run_id = getattr(record, "playwright_run_id", "")
+        test_id = getattr(record, "playwright_test_id", "")
+        req_id = getattr(record, "request_id", "")
+        if run_id:
+            labels["playwright_run_id"] = str(run_id)
+        if test_id:
+            labels["playwright_test_id"] = str(test_id)
+        if req_id:
+            labels["request_id"] = str(req_id)
+
+        entry: dict[str, Any] = {
+            "severity": self._SEVERITY_MAP.get(record.levelno, "INFO"),
+            "message": record.getMessage(),
+            "time": datetime.fromtimestamp(record.created, tz=timezone.utc).isoformat(),
+            "logging.googleapis.com/labels": labels,
+        }
+        trace = getattr(record, "trace", "")
+        if trace:
+            entry["logging.googleapis.com/trace"] = str(trace)
+        return json.dumps(entry, separators=(",", ":"))
