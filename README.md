@@ -2,7 +2,7 @@
 
 Automated public client-SDK and static-hygiene linter distribution mirror published from `TTEC-Digital-Humanify/toggle`.
 
-- **Current Release:** `1.0.0.1.f679595` (semver tag `v1.0.1`, Go SDK tag `sdks/go/v1.0.1`, floating major tag `v1`)
+- **Current Release:** `1.0.0.1.ad6f6ca` (semver tag `v1.0.1`, Go SDK tag `sdks/go/v1.0.1`, floating major tag `v1`)
 - **Zero Auth Required:** Works directly from external AI coding workers, GitHub Actions, Bitbucket Pipelines, and developer laptops with no `GOPRIVATE`, private git tokens, or registry logins.
 - **Contents:** Thin client SDKs (`sdks/go`, `sdks/web`, `sdks/node`, `sdks/python`), `tools/flag-guard` v2, reusable workflow `.github/workflows/flag-guard-reusable.yml`, and prebuilt verifiable artifacts under `packages/` (verified via `packages/SHA256SUMS`). Contains zero internal Toggle control-plane code, Terraform, or credentials.
 

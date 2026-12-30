@@ -73,8 +73,8 @@ func TestVersionStandard(t *testing.T) {
 	if !toggle.ValidateVersion(toggle.Version) {
 		t.Fatalf("toggle.Version %q does not match 5-component format", toggle.Version)
 	}
-	if !strings.HasPrefix(flags.UserAgent(), "toggle-go/1.0.0.1.") {
-		t.Fatalf("unexpected UserAgent %q", flags.UserAgent())
+	if flags.UserAgent() != "toggle-go/"+flags.Version {
+		t.Fatalf("unexpected UserAgent %q (want %q)", flags.UserAgent(), "toggle-go/"+flags.Version)
 	}
 	if flags.ValidateVersion("1.0.0") || flags.ValidateVersion("1.0.0.1.ZZZZZZZ") {
 		t.Fatalf("ValidateVersion accepted invalid versions")
