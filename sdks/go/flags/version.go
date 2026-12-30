@@ -7,7 +7,7 @@ import (
 
 // Version is the 5-component Toggle Go SDK version (<c1>.<c2>.<c3>.<c4>.<7-char-hash>).
 // Overridable via -ldflags "-X github.com/smlsr/toggle-sdk/sdks/go/flags.Version=...".
-var Version = "1.0.0.3.4f4ea63"
+var Version = "1.0.0.4.8144e26"
 
 // VersionHeader is the HTTP header carrying the Toggle 5-component version.
 const VersionHeader = "X-Toggle-Version"
