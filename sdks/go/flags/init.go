@@ -15,21 +15,25 @@ import (
 )
 
 type initConfig struct {
-	endpoint         string
-	apiKey           string
-	flagSet          string
-	mode             EvaluationMode
-	staticFlags      FlagDocument
-	pollInterval     time.Duration
-	bootstrapTimeout time.Duration
-	retryInitial     time.Duration
-	retryMax         time.Duration
-	logger           *slog.Logger
-	meterProvider    metric.MeterProvider
-	httpClient       *http.Client
-	enabledOverride  *bool
-	pepper           string
-	domain           string
+	endpoint             string
+	apiKey               string
+	flagSet              string
+	mode                 EvaluationMode
+	staticFlags          FlagDocument
+	pollInterval         time.Duration
+	bootstrapTimeout     time.Duration
+	retryInitial         time.Duration
+	retryMax             time.Duration
+	logger               *slog.Logger
+	meterProvider        metric.MeterProvider
+	httpClient           *http.Client
+	enabledOverride      *bool
+	pepper               string
+	domain               string
+	watcherEndpoint      string
+	watcherFlushInterval time.Duration
+	watcherEnabled       *bool
+	offline              bool
 }
 
 // Option customizes flags.Init behavior.
@@ -112,6 +116,26 @@ func WithDomain(domain string) Option {
 	return func(c *initConfig) { c.domain = domain }
 }
 
+// WithWatcherEndpoint configures the Toggle Watcher ingest URL (/ingest/v1/watcher).
+func WithWatcherEndpoint(endpoint string) Option {
+	return func(c *initConfig) { c.watcherEndpoint = endpoint }
+}
+
+// WithWatcherFlushInterval sets how frequently buffered local query/miss metrics flush.
+func WithWatcherFlushInterval(d time.Duration) Option {
+	return func(c *initConfig) { c.watcherFlushInterval = d }
+}
+
+// WithWatcherEnabled explicitly enables or disables network flushing of Watcher telemetry.
+func WithWatcherEnabled(enabled bool) Option {
+	return func(c *initConfig) { c.watcherEnabled = &enabled }
+}
+
+// WithOffline disables all outbound network I/O and background timers.
+func WithOffline(offline bool) Option {
+	return func(c *initConfig) { c.offline = offline }
+}
+
 var globalState atomic.Value
 
 func init() {
@@ -142,12 +166,26 @@ type Runtime struct {
 	domain  string
 	state   atomic.Value
 	metrics *Metrics
+	watcher *WatcherTelemetry
 	pepper  string
 
 	cancelOnce sync.Once
 	cancel     context.CancelFunc
 	wg         sync.WaitGroup
 	localProv  *LocalProvider
+}
+
+// Watcher returns the runtime's bounded Watcher telemetry reporter.
+func (r *Runtime) Watcher() *WatcherTelemetry {
+	return r.watcher
+}
+
+// FlushWatcher flushes buffered query/miss telemetry to /ingest/v1/watcher if connected.
+func (r *Runtime) FlushWatcher(ctx context.Context) error {
+	if r == nil || r.watcher == nil || !r.Enabled() {
+		return nil
+	}
+	return r.watcher.Flush(ctx)
 }
 
 // Client returns the OpenFeature client bound to this runtime's domain.
@@ -187,16 +225,30 @@ func (r *Runtime) setState(ctx context.Context, s State) {
 }
 
 // Shutdown stops background retries/pollers and cleans up the provider.
-func (r *Runtime) Shutdown(_ context.Context) error {
+func (r *Runtime) Shutdown(ctx context.Context) error {
 	r.cancelOnce.Do(func() {
 		if r.cancel != nil {
 			r.cancel()
+		}
+		// Wait for any background retry goroutine to exit BEFORE stopping
+		// the watcher or local provider so startRetryLoop cannot race with Stop/Shutdown.
+		r.wg.Wait()
+		if r.watcher != nil {
+			r.watcher.Stop()
+			if r.Enabled() && r.watcher.CanFlush() {
+				flushCtx := ctx
+				if flushCtx == nil {
+					flushCtx = context.Background()
+				}
+				fCtx, fCancel := context.WithTimeout(flushCtx, 2*time.Second)
+				_ = r.watcher.Flush(fCtx)
+				fCancel()
+			}
 		}
 		if r.localProv != nil {
 			r.localProv.Shutdown()
 		}
 	})
-	r.wg.Wait()
 	return nil
 }
 
@@ -214,17 +266,19 @@ func Init(ctx context.Context, app string, opts ...Option) (*openfeature.Client,
 // InitRuntime initializes a full Runtime handle with per-instance State() and Enabled().
 func InitRuntime(ctx context.Context, app string, opts ...Option) *Runtime {
 	cfg := initConfig{
-		endpoint:         resolveEnvFirst("GOFF_PROXY_URL", "TOGGLE_RELAY_URL"),
-		apiKey:           resolveEnvFirst("GOFF_API_KEY", "TOGGLE_SERVER_SDK_KEY"),
-		flagSet:          os.Getenv("TOGGLE_FLAG_SET"),
-		mode:             ModeLocal,
-		pollInterval:     parseDurationMsEnv("TOGGLE_POLL_INTERVAL_MS", 10*time.Second),
-		bootstrapTimeout: parseDurationMsEnv("TOGGLE_BOOTSTRAP_TIMEOUT_MS", 1*time.Second),
-		retryInitial:     5 * time.Second,
-		retryMax:         5 * time.Minute,
-		logger:           slog.Default(),
-		pepper:           os.Getenv("FLAGS_HASH_PEPPER"),
-		domain:           strings.TrimSpace(app),
+		endpoint:             resolveEnvFirst("GOFF_PROXY_URL", "TOGGLE_RELAY_URL"),
+		apiKey:               resolveEnvFirst("GOFF_API_KEY", "TOGGLE_SERVER_SDK_KEY"),
+		flagSet:              os.Getenv("TOGGLE_FLAG_SET"),
+		mode:                 ModeLocal,
+		pollInterval:         parseDurationMsEnv("TOGGLE_POLL_INTERVAL_MS", 10*time.Second),
+		bootstrapTimeout:     parseDurationMsEnv("TOGGLE_BOOTSTRAP_TIMEOUT_MS", 1*time.Second),
+		retryInitial:         5 * time.Second,
+		retryMax:             5 * time.Minute,
+		logger:               slog.Default(),
+		pepper:               os.Getenv("FLAGS_HASH_PEPPER"),
+		domain:               strings.TrimSpace(app),
+		watcherEndpoint:      resolveEnvFirst("TOGGLE_WATCHER_ENDPOINT", "TOGGLE_INGEST_URL"),
+		watcherFlushInterval: parseDurationMsEnv("TOGGLE_WATCHER_FLUSH_INTERVAL_MS", DefaultWatcherFlushInterval),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -254,12 +308,16 @@ func InitRuntime(ctx context.Context, app string, opts ...Option) *Runtime {
 		cancel:  cancel,
 	}
 
-	// Kill switch always wins.
+	// Kill switch or explicit offline mode always prevents remote I/O.
 	killSwitchOff := resolveKillSwitchOff()
 	if cfg.enabledOverride != nil {
 		killSwitchOff = !*cfg.enabledOverride
 	}
 	if killSwitchOff {
+		rt.watcher = NewWatcherTelemetry(WatcherTelemetryConfig{
+			ServiceName: cfg.domain,
+			Offline:     true,
+		})
 		_ = openfeature.SetNamedProviderAndWait(cfg.domain, openfeature.NoopProvider{})
 		rt.client = openfeature.NewClient(cfg.domain)
 		rt.setState(ctx, StateOff)
@@ -267,10 +325,16 @@ func InitRuntime(ctx context.Context, app string, opts ...Option) *Runtime {
 	}
 
 	// Static in-process flags work offline without endpoint or API key.
-	if cfg.staticFlags != nil && isDisabledValue(cfg.endpoint) {
+	if cfg.staticFlags != nil && (cfg.offline || isDisabledValue(cfg.endpoint)) {
+		wt := NewWatcherTelemetry(WatcherTelemetryConfig{
+			ServiceName: cfg.domain,
+			Offline:     true,
+		})
+		rt.watcher = wt
 		lp := NewLocalProvider(LocalProviderConfig{
 			InitialFlags: cfg.staticFlags,
 			Metrics:      metrics,
+			Watcher:      wt,
 			Logger:       cfg.logger,
 		})
 		rt.localProv = lp
@@ -280,8 +344,12 @@ func InitRuntime(ctx context.Context, app string, opts ...Option) *Runtime {
 		return rt
 	}
 
-	// Dormant by default when endpoint is empty, unset, or "disabled".
-	if isDisabledValue(cfg.endpoint) {
+	// Dormant by default when offline or endpoint is empty, unset, or "disabled".
+	if cfg.offline || isDisabledValue(cfg.endpoint) {
+		rt.watcher = NewWatcherTelemetry(WatcherTelemetryConfig{
+			ServiceName: cfg.domain,
+			Offline:     true,
+		})
 		_ = openfeature.SetNamedProviderAndWait(cfg.domain, openfeature.NoopProvider{})
 		rt.client = openfeature.NewClient(cfg.domain)
 		rt.setState(ctx, StateOff)
@@ -294,11 +362,41 @@ func InitRuntime(ctx context.Context, app string, opts ...Option) *Runtime {
 			"app", app,
 			"version", Version,
 		)
+		rt.watcher = NewWatcherTelemetry(WatcherTelemetryConfig{
+			ServiceName: cfg.domain,
+			Offline:     true,
+		})
 		_ = openfeature.SetNamedProviderAndWait(cfg.domain, openfeature.NoopProvider{})
 		rt.client = openfeature.NewClient(cfg.domain)
 		rt.setState(ctx, StateOff)
 		return rt
 	}
+
+	watcherEP := strings.TrimSpace(cfg.watcherEndpoint)
+	watcherDisabled := cfg.watcherEnabled != nil && !*cfg.watcherEnabled
+	// In OFREP mode, every evaluation hits Toggle's OFREP endpoint with X-Toggle-SDK,
+	// X-Toggle-Service, and X-Toggle-Value-Kind headers so the server captures queries/misses
+	// directly. Disabling client-side /ingest/v1/watcher flushes in OFREP mode prevents double-counting.
+	if cfg.mode == ModeOFREP {
+		watcherDisabled = true
+	}
+	if !watcherDisabled && watcherEP == "" {
+		if cfg.mode == ModeLocal {
+			watcherEP = DeriveWatcherEndpoint(cfg.endpoint)
+		}
+	}
+	if watcherDisabled {
+		watcherEP = ""
+	}
+	wt := NewWatcherTelemetry(WatcherTelemetryConfig{
+		Endpoint:      watcherEP,
+		APIKey:        cfg.apiKey,
+		ServiceName:   cfg.domain,
+		HTTPClient:    cfg.httpClient,
+		FlushInterval: cfg.watcherFlushInterval,
+		Offline:       cfg.offline || watcherDisabled,
+	})
+	rt.watcher = wt
 
 	// Bound initial startup probe so unreachable or slow relays never block service boot.
 	bootCtx := ctx
@@ -312,10 +410,11 @@ func InitRuntime(ctx context.Context, app string, opts ...Option) *Runtime {
 	switch cfg.mode {
 	case ModeOFREP:
 		op := NewOFREPProvider(OFREPProviderConfig{
-			Endpoint:   cfg.endpoint,
-			APIKey:     cfg.apiKey,
-			HTTPClient: cfg.httpClient,
-			Metrics:    metrics,
+			Endpoint:    cfg.endpoint,
+			APIKey:      cfg.apiKey,
+			ServiceName: cfg.domain,
+			HTTPClient:  cfg.httpClient,
+			Metrics:     metrics,
 		})
 		if err := op.Ping(bootCtx); err != nil {
 			cfg.logger.Warn("toggle OFREP endpoint unreachable at start; serving code defaults while retrying",
@@ -346,6 +445,7 @@ func InitRuntime(ctx context.Context, app string, opts ...Option) *Runtime {
 			HTTPClient:   cfg.httpClient,
 			PollInterval: cfg.pollInterval,
 			Metrics:      metrics,
+			Watcher:      wt,
 			Logger:       cfg.logger,
 		})
 		rt.localProv = lp
@@ -362,11 +462,13 @@ func InitRuntime(ctx context.Context, app string, opts ...Option) *Runtime {
 					return nil, err
 				}
 				lp.StartPolling(bgCtx)
+				wt.Start(bgCtx)
 				return lp, nil
 			})
 			return rt
 		}
 		lp.StartPolling(bgCtx)
+		wt.Start(bgCtx)
 		_ = openfeature.SetNamedProviderAndWait(cfg.domain, lp)
 		rt.client = openfeature.NewClient(cfg.domain)
 		rt.setState(ctx, StateOn)

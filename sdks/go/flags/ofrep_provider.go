@@ -17,18 +17,22 @@ import (
 // OFREPProvider evaluates flags remotely against an OpenFeature Remote Evaluation
 // Protocol (OFREP v1) endpoint such as Toggle's /ofrep/v1/evaluate/flags or a GOFF relay.
 type OFREPProvider struct {
-	baseURL    string
-	apiKey     string
-	httpClient *http.Client
-	metrics    *Metrics
+	baseURL     string
+	apiKey      string
+	serviceName string
+	httpClient  *http.Client
+	metrics     *Metrics
+	watcher     *WatcherTelemetry
 }
 
 // OFREPProviderConfig configures an OFREPProvider.
 type OFREPProviderConfig struct {
-	Endpoint   string
-	APIKey     string
-	HTTPClient *http.Client
-	Metrics    *Metrics
+	Endpoint    string
+	APIKey      string
+	ServiceName string
+	HTTPClient  *http.Client
+	Metrics     *Metrics
+	Watcher     *WatcherTelemetry
 }
 
 type ofrepEvalRequest struct {
@@ -56,10 +60,12 @@ func NewOFREPProvider(cfg OFREPProviderConfig) *OFREPProvider {
 		client = &http.Client{Timeout: 5 * time.Second}
 	}
 	return &OFREPProvider{
-		baseURL:    strings.TrimRight(strings.TrimSpace(cfg.Endpoint), "/"),
-		apiKey:     strings.TrimSpace(cfg.APIKey),
-		httpClient: client,
-		metrics:    cfg.Metrics,
+		baseURL:     strings.TrimRight(strings.TrimSpace(cfg.Endpoint), "/"),
+		apiKey:      strings.TrimSpace(cfg.APIKey),
+		serviceName: strings.TrimSpace(cfg.ServiceName),
+		httpClient:  client,
+		metrics:     cfg.Metrics,
+		watcher:     cfg.Watcher,
 	}
 }
 
@@ -109,7 +115,7 @@ func (p *OFREPProvider) EvaluateBulk(ctx context.Context, flatCtx openfeature.Fl
 	if err != nil {
 		return nil, err
 	}
-	p.applyHeaders(req)
+	p.applyHeaders(req, "")
 
 	resp, err := p.httpClient.Do(req)
 	if err != nil {
@@ -132,7 +138,7 @@ func (p *OFREPProvider) EvaluateBulk(ctx context.Context, flatCtx openfeature.Fl
 
 func (p *OFREPProvider) BooleanEvaluation(ctx context.Context, flagKey string, defaultValue bool, flatCtx openfeature.FlattenedContext) openfeature.BoolResolutionDetail {
 	start := time.Now()
-	val, detail := p.evaluateSingle(ctx, flagKey, defaultValue, flatCtx)
+	val, detail := p.evaluateSingle(ctx, flagKey, "boolean", defaultValue, flatCtx)
 	b, ok := val.(bool)
 	if !ok {
 		detail = openfeature.ProviderResolutionDetail{
@@ -141,13 +147,13 @@ func (p *OFREPProvider) BooleanEvaluation(ctx context.Context, flagKey string, d
 		}
 		b = defaultValue
 	}
-	p.record(ctx, flagKey, detail, time.Since(start))
+	p.record(ctx, flagKey, "boolean", detail, time.Since(start))
 	return openfeature.BoolResolutionDetail{Value: b, ProviderResolutionDetail: detail}
 }
 
 func (p *OFREPProvider) StringEvaluation(ctx context.Context, flagKey string, defaultValue string, flatCtx openfeature.FlattenedContext) openfeature.StringResolutionDetail {
 	start := time.Now()
-	val, detail := p.evaluateSingle(ctx, flagKey, defaultValue, flatCtx)
+	val, detail := p.evaluateSingle(ctx, flagKey, "string", defaultValue, flatCtx)
 	s, ok := val.(string)
 	if !ok {
 		detail = openfeature.ProviderResolutionDetail{
@@ -156,13 +162,13 @@ func (p *OFREPProvider) StringEvaluation(ctx context.Context, flagKey string, de
 		}
 		s = defaultValue
 	}
-	p.record(ctx, flagKey, detail, time.Since(start))
+	p.record(ctx, flagKey, "string", detail, time.Since(start))
 	return openfeature.StringResolutionDetail{Value: s, ProviderResolutionDetail: detail}
 }
 
 func (p *OFREPProvider) FloatEvaluation(ctx context.Context, flagKey string, defaultValue float64, flatCtx openfeature.FlattenedContext) openfeature.FloatResolutionDetail {
 	start := time.Now()
-	val, detail := p.evaluateSingle(ctx, flagKey, defaultValue, flatCtx)
+	val, detail := p.evaluateSingle(ctx, flagKey, "number", defaultValue, flatCtx)
 	f, ok := toFloat64(val)
 	if !ok {
 		detail = openfeature.ProviderResolutionDetail{
@@ -171,13 +177,13 @@ func (p *OFREPProvider) FloatEvaluation(ctx context.Context, flagKey string, def
 		}
 		f = defaultValue
 	}
-	p.record(ctx, flagKey, detail, time.Since(start))
+	p.record(ctx, flagKey, "number", detail, time.Since(start))
 	return openfeature.FloatResolutionDetail{Value: f, ProviderResolutionDetail: detail}
 }
 
 func (p *OFREPProvider) IntEvaluation(ctx context.Context, flagKey string, defaultValue int64, flatCtx openfeature.FlattenedContext) openfeature.IntResolutionDetail {
 	start := time.Now()
-	val, detail := p.evaluateSingle(ctx, flagKey, defaultValue, flatCtx)
+	val, detail := p.evaluateSingle(ctx, flagKey, "number", defaultValue, flatCtx)
 	n, ok := toInt64(val)
 	if !ok {
 		detail = openfeature.ProviderResolutionDetail{
@@ -186,18 +192,18 @@ func (p *OFREPProvider) IntEvaluation(ctx context.Context, flagKey string, defau
 		}
 		n = defaultValue
 	}
-	p.record(ctx, flagKey, detail, time.Since(start))
+	p.record(ctx, flagKey, "number", detail, time.Since(start))
 	return openfeature.IntResolutionDetail{Value: n, ProviderResolutionDetail: detail}
 }
 
 func (p *OFREPProvider) ObjectEvaluation(ctx context.Context, flagKey string, defaultValue any, flatCtx openfeature.FlattenedContext) openfeature.InterfaceResolutionDetail {
 	start := time.Now()
-	val, detail := p.evaluateSingle(ctx, flagKey, defaultValue, flatCtx)
-	p.record(ctx, flagKey, detail, time.Since(start))
+	val, detail := p.evaluateSingle(ctx, flagKey, "object", defaultValue, flatCtx)
+	p.record(ctx, flagKey, "object", detail, time.Since(start))
 	return openfeature.InterfaceResolutionDetail{Value: val, ProviderResolutionDetail: detail}
 }
 
-func (p *OFREPProvider) evaluateSingle(ctx context.Context, flagKey string, defaultValue any, flatCtx openfeature.FlattenedContext) (any, openfeature.ProviderResolutionDetail) {
+func (p *OFREPProvider) evaluateSingle(ctx context.Context, flagKey, valueKind string, defaultValue any, flatCtx openfeature.FlattenedContext) (any, openfeature.ProviderResolutionDetail) {
 	if isDisabledValue(p.baseURL) {
 		return defaultValue, openfeature.ProviderResolutionDetail{
 			Reason: openfeature.DefaultReason,
@@ -227,7 +233,7 @@ func (p *OFREPProvider) evaluateSingle(ctx context.Context, flagKey string, defa
 			Reason:          openfeature.ErrorReason,
 		}
 	}
-	p.applyHeaders(req)
+	p.applyHeaders(req, valueKind)
 
 	resp, err := p.httpClient.Do(req)
 	if err != nil {
@@ -289,26 +295,37 @@ func (p *OFREPProvider) evaluateSingle(ctx context.Context, flagKey string, defa
 	}
 }
 
-func (p *OFREPProvider) applyHeaders(req *http.Request) {
+func (p *OFREPProvider) applyHeaders(req *http.Request, valueKind string) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", UserAgent())
+	req.Header.Set("X-Toggle-SDK", "toggle-go/"+Version)
+	if p.serviceName != "" {
+		req.Header.Set("X-Toggle-Service", p.serviceName)
+	}
+	if valueKind != "" {
+		req.Header.Set("X-Toggle-Value-Kind", valueKind)
+	}
 	if p.apiKey != "" {
 		req.Header.Set("X-API-Key", p.apiKey)
 		req.Header.Set("Authorization", "Bearer "+p.apiKey)
 	}
 }
 
-func (p *OFREPProvider) record(ctx context.Context, flagKey string, detail openfeature.ProviderResolutionDetail, elapsed time.Duration) {
-	if p.metrics == nil {
-		return
-	}
+func (p *OFREPProvider) record(ctx context.Context, flagKey, valueKind string, detail openfeature.ProviderResolutionDetail, elapsed time.Duration) {
 	flagVersion := ""
 	if v, ok := detail.FlagMetadata["version"].(string); ok {
 		flagVersion = v
 	}
 	errCode := resolutionErrorCode(detail.ResolutionError)
-	p.metrics.RecordEvaluation(ctx, flagKey, detail.Variant, string(detail.Reason), errCode, flagVersion, elapsed)
+	outcome := classifyOutcome(string(detail.Reason), errCode)
+	if p.metrics != nil {
+		p.metrics.RecordEvaluation(ctx, flagKey, detail.Variant, string(detail.Reason), errCode, flagVersion, elapsed)
+		p.metrics.RecordQuery(ctx, valueKind, outcome, errCode)
+	}
+	if p.watcher != nil {
+		p.watcher.Record(flagKey, valueKind, outcome, errCode)
+	}
 }
 
 func mapOFREPError(code, msg string) openfeature.ResolutionError {

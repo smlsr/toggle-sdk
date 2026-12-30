@@ -5,6 +5,8 @@ import { INSTRUMENTATION_SCOPE_NAME, VERSION } from "./version.js";
 export const METRIC_EVALUATIONS = "toggle.sdk.evaluations";
 export const METRIC_EVALUATION_DURATION = "toggle.sdk.evaluation.duration";
 export const METRIC_PROVIDER_STATE = "toggle.sdk.provider.state";
+export const METRIC_FLAG_QUERIES = "toggle.sdk.flag.queries";
+export const METRIC_FLAG_MISSES = "toggle.sdk.flag.misses";
 
 export interface RecordedNodeMetric {
   readonly flagKey: string;
@@ -21,6 +23,8 @@ export class ToggleNodeMetrics {
   private readonly flagSet: string;
   private readonly evaluations: Counter;
   private readonly duration: Histogram;
+  private readonly flagQueries: Counter;
+  private readonly flagMisses: Counter;
   private readonly recorded: RecordedNodeMetric[] = [];
   private stateCode = 0;
 
@@ -36,6 +40,14 @@ export class ToggleNodeMetrics {
     this.duration = meter.createHistogram(METRIC_EVALUATION_DURATION, {
       description: "Node BFF feature flag evaluation latency in microseconds",
       unit: "us",
+    });
+    this.flagQueries = meter.createCounter(METRIC_FLAG_QUERIES, {
+      description: "Total typed feature flag queries evaluated by the Toggle Node SDK",
+      unit: "{query}",
+    });
+    this.flagMisses = meter.createCounter(METRIC_FLAG_MISSES, {
+      description: "Total unprovisioned or type-mismatched flag query misses in the Toggle Node SDK",
+      unit: "{miss}",
     });
     const gauge = meter.createObservableGauge(METRIC_PROVIDER_STATE, {
       description: "Current Toggle Node SDK provider state",
@@ -92,6 +104,23 @@ export class ToggleNodeMetrics {
     });
     if (this.recorded.length > 500) {
       this.recorded.shift();
+    }
+  }
+
+  public recordQuery(valueKind: string, outcome: string, errorType = ""): void {
+    const qAttrs: Record<string, string> = {
+      "feature_flag.set.id": this.flagSet,
+      value_kind: valueKind || "unknown",
+      outcome: outcome || "hit",
+      "toggle.sdk.version": VERSION,
+    };
+    this.flagQueries.add(1, qAttrs);
+    if (outcome === "miss" || outcome === "type_mismatch") {
+      const mAttrs: Record<string, string> = { ...qAttrs };
+      if (errorType) {
+        mAttrs["error.type"] = errorType;
+      }
+      this.flagMisses.add(1, mAttrs);
     }
   }
 

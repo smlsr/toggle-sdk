@@ -23,6 +23,10 @@ const (
 	MetricEvaluationDuration = "toggle.sdk.evaluation.duration"
 	// MetricProviderState records the current SDK provider state as a numeric gauge value.
 	MetricProviderState = "toggle.sdk.provider.state"
+	// MetricFlagQueries counts typed flag queries with bounded cardinality attributes.
+	MetricFlagQueries = "toggle.sdk.flag.queries"
+	// MetricFlagMisses counts unprovisioned/missed/type-mismatched flag queries with bounded attributes.
+	MetricFlagMisses = "toggle.sdk.flag.misses"
 )
 
 // DurationBucketsUS defines explicit histogram boundaries in microseconds starting at 1us.
@@ -36,6 +40,8 @@ type Metrics struct {
 	evaluations metric.Int64Counter
 	durationUS  metric.Float64Histogram
 	stateGauge  metric.Int64Gauge
+	flagQueries metric.Int64Counter
+	flagMisses  metric.Int64Counter
 }
 
 // NewMetrics constructs the SDK's OpenTelemetry metric instruments using the given MeterProvider.
@@ -77,12 +83,66 @@ func NewMetrics(mp metric.MeterProvider, flagSet string) (*Metrics, error) {
 		return nil, err
 	}
 
+	flagQueries, err := meter.Int64Counter(
+		MetricFlagQueries,
+		metric.WithDescription("Total typed flag queries evaluated by the Toggle Go SDK"),
+		metric.WithUnit("{query}"),
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	flagMisses, err := meter.Int64Counter(
+		MetricFlagMisses,
+		metric.WithDescription("Total unprovisioned or type-mismatched flag query misses in the Toggle Go SDK"),
+		metric.WithUnit("{miss}"),
+	)
+	if err != nil {
+		return nil, err
+	}
+
 	return &Metrics{
 		flagSet:     flagSet,
 		evaluations: evaluations,
 		durationUS:  durationUS,
 		stateGauge:  stateGauge,
+		flagQueries: flagQueries,
+		flagMisses:  flagMisses,
 	}, nil
+}
+
+// RecordQuery emits bounded-cardinality SDK query and miss OTel counters.
+func (m *Metrics) RecordQuery(ctx context.Context, valueKind, outcome, errorType string) {
+	if m == nil {
+		return
+	}
+	if valueKind == "" {
+		valueKind = "unknown"
+	}
+	if outcome == "" {
+		outcome = "hit"
+	}
+	qAttrs := []attribute.KeyValue{
+		attribute.String("feature_flag.set.id", m.flagSet),
+		attribute.String("value_kind", valueKind),
+		attribute.String("outcome", outcome),
+		attribute.String("toggle.sdk.version", Version),
+	}
+	if m.flagQueries != nil {
+		m.flagQueries.Add(ctx, 1, metric.WithAttributes(qAttrs...))
+	}
+	if (outcome == "miss" || outcome == "type_mismatch") && m.flagMisses != nil {
+		mAttrs := []attribute.KeyValue{
+			attribute.String("feature_flag.set.id", m.flagSet),
+			attribute.String("value_kind", valueKind),
+			attribute.String("outcome", outcome),
+			attribute.String("toggle.sdk.version", Version),
+		}
+		if errorType != "" {
+			mAttrs = append(mAttrs, attribute.String("error.type", errorType))
+		}
+		m.flagMisses.Add(ctx, 1, metric.WithAttributes(mAttrs...))
+	}
 }
 
 // RecordEvaluation records a single evaluation counter and latency sample.

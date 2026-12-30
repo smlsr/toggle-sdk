@@ -15,7 +15,13 @@ import {
   type Scope,
   type ToggleProviderState,
 } from "./scopes.js";
-import { userAgent } from "./version.js";
+import { VERSION, userAgent } from "./version.js";
+import {
+  DEFAULT_WATCHER_FLUSH_INTERVAL_MS,
+  WatcherTelemetry,
+  classifyWatcherOutcome,
+  deriveWatcherEndpoint,
+} from "./watcher.js";
 
 export interface ToggleNodeClientOptions {
   readonly service: string;
@@ -32,6 +38,10 @@ export interface ToggleNodeClientOptions {
   readonly meterProvider?: MeterProvider;
   readonly fetchImpl?: typeof fetch;
   readonly onWarn?: (message: string) => void;
+  readonly watcherEndpoint?: string;
+  readonly watcherFlushIntervalMs?: number;
+  readonly watcherEnabled?: boolean;
+  readonly offline?: boolean;
 }
 
 function isDisabled(v: string | undefined): boolean {
@@ -63,6 +73,7 @@ export class ToggleNodeClient {
   public readonly service: string;
   public readonly flagSet: string;
   public readonly metrics: ToggleNodeMetrics;
+  public readonly watcher: WatcherTelemetry;
 
   private readonly mode: EvaluationMode;
   private readonly endpoint: string;
@@ -72,6 +83,7 @@ export class ToggleNodeClient {
   private readonly retryInitialMs: number;
   private readonly retryMaxMs: number;
   private readonly killSwitchOff: boolean;
+  private readonly offline: boolean;
   private readonly onWarn: (msg: string) => void;
 
   private stateValue: ToggleProviderState = "off";
@@ -100,6 +112,7 @@ export class ToggleNodeClient {
       options.bootstrapTimeoutMs ?? parsePositiveMs(process.env["TOGGLE_BOOTSTRAP_TIMEOUT_MS"], 1_000);
     this.retryInitialMs = options.retryInitialMs ?? 5_000;
     this.retryMaxMs = options.retryMaxMs ?? 300_000;
+    this.offline = Boolean(options.offline);
     this.onWarn = options.onWarn ?? (() => {});
     this.metrics = new ToggleNodeMetrics(this.flagSet, options.meterProvider);
 
@@ -110,21 +123,51 @@ export class ToggleNodeClient {
           isKillSwitchOff(process.env["TOGGLE_ENABLED"]);
     this.killSwitchOff = killOff;
 
+    const watcherFlushIntervalMs =
+      options.watcherFlushIntervalMs ??
+      parsePositiveMs(process.env["TOGGLE_WATCHER_FLUSH_INTERVAL_MS"], DEFAULT_WATCHER_FLUSH_INTERVAL_MS);
+    let watcherEp = (
+      options.watcherEndpoint !== undefined
+        ? options.watcherEndpoint
+        : resolveEnvFirst("TOGGLE_WATCHER_ENDPOINT", "TOGGLE_INGEST_URL")
+    ).trim();
+    // In OFREP mode, Toggle's server-side OFREP handler captures queries and misses directly
+    // from X-Toggle-SDK/X-Toggle-Service/X-Toggle-Value-Kind headers; skip /ingest/v1/watcher
+    // flushes to avoid double-counting.
+    const watcherDisabled = options.watcherEnabled === false || this.mode === "ofrep";
+    if (watcherDisabled) {
+      watcherEp = "";
+    } else if (!watcherEp && !this.offline && !killOff && !isDisabled(this.endpoint) && !isDisabled(this.apiKey)) {
+      if (this.mode === "local") {
+        watcherEp = deriveWatcherEndpoint(this.endpoint);
+      }
+    }
+
+    this.watcher = new WatcherTelemetry({
+      endpoint: watcherEp,
+      apiKey: this.apiKey,
+      serviceName: this.service,
+      fetchImpl: this.fetchImpl,
+      flushIntervalMs: watcherFlushIntervalMs,
+      offline: this.offline || killOff || watcherDisabled || isDisabled(this.endpoint) || isDisabled(this.apiKey),
+    });
+
     if (killOff) {
       this.setState("off");
       return;
     }
 
-    if (options.staticFlags && isDisabled(this.endpoint)) {
+    if (options.staticFlags && (this.offline || isDisabled(this.endpoint))) {
       this.localEvaluator = new LocalRuleEvaluator({
         initialFlags: options.staticFlags,
         metrics: this.metrics,
+        watcher: this.watcher,
       });
       this.setState("on");
       return;
     }
 
-    if (isDisabled(this.endpoint)) {
+    if (this.offline || isDisabled(this.endpoint)) {
       this.setState("off");
       return;
     }
@@ -144,12 +187,13 @@ export class ToggleNodeClient {
           options.pollIntervalMs ?? parsePositiveMs(process.env["TOGGLE_POLL_INTERVAL_MS"], 10_000),
         fetchImpl: this.fetchImpl,
         metrics: this.metrics,
+        watcher: this.watcher,
       });
     }
   }
 
   public async connect(): Promise<void> {
-    if (this.destroyed || this.killSwitchOff || this.stateValue === "on") {
+    if (this.destroyed || this.killSwitchOff || this.offline || this.stateValue === "on") {
       return;
     }
     if (isDisabled(this.endpoint) || isDisabled(this.apiKey)) {
@@ -167,6 +211,7 @@ export class ToggleNodeClient {
             return;
           }
           this.localEvaluator.startPolling();
+          this.watcher.start();
           this.setState("on");
         } catch {
           if (this.destroyed) {
@@ -183,6 +228,7 @@ export class ToggleNodeClient {
           if (this.destroyed) {
             return;
           }
+          this.watcher.start();
           this.setState("on");
         } catch {
           if (this.destroyed) {
@@ -215,11 +261,19 @@ export class ToggleNodeClient {
       this.localEvaluator = new LocalRuleEvaluator({
         initialFlags: doc,
         metrics: this.metrics,
+        watcher: this.watcher,
       });
     } else {
       this.localEvaluator.setFlags(doc);
     }
     this.setState("on");
+  }
+
+  public async flushWatcher(): Promise<void> {
+    if (this.stateValue !== "on") {
+      return;
+    }
+    await this.watcher.flush();
   }
 
   public getLocalEvaluator(): LocalRuleEvaluator | null {
@@ -284,6 +338,12 @@ export class ToggleNodeClient {
 
   public shutdown(): void {
     this.destroyed = true;
+    this.watcher.stop();
+    if (this.stateValue === "on" && this.watcher.canFlush() && this.watcher.hasPending()) {
+      void this.watcher.flush().catch(() => {
+        // Ignore shutdown flush errors.
+      });
+    }
     if (this.retryTimer !== null) {
       clearTimeout(this.retryTimer);
       this.retryTimer = null;
@@ -390,7 +450,7 @@ export class ToggleNodeClient {
           `${this.endpoint}/ofrep/v1/evaluate/flags/${encodeURIComponent(flagKey)}`,
           {
             method: "POST",
-            headers: this.ofrepHeaders(),
+            headers: this.ofrepHeaders(expectedKind),
             body: JSON.stringify({ context: ctx }),
           },
         );
@@ -452,6 +512,7 @@ export class ToggleNodeClient {
     }
 
     const durationUs = Number(process.hrtime.bigint() - startNs) / 1000;
+    const outcome = classifyWatcherOutcome(details.reason, details.errorCode);
     this.metrics.recordEvaluation({
       flagKey,
       variant: details.variant,
@@ -460,15 +521,23 @@ export class ToggleNodeClient {
       flagVersion: details.version,
       durationUs,
     });
+    this.metrics.recordQuery(expectedKind, outcome, details.errorCode);
     return details;
   }
 
-  private ofrepHeaders(): Record<string, string> {
+  private ofrepHeaders(valueKind?: string): Record<string, string> {
     const h: Record<string, string> = {
       "Content-Type": "application/json",
       Accept: "application/json",
       "User-Agent": userAgent(),
+      "X-Toggle-SDK": `toggle-node/${VERSION}`,
     };
+    if (this.service) {
+      h["X-Toggle-Service"] = this.service;
+    }
+    if (valueKind) {
+      h["X-Toggle-Value-Kind"] = valueKind;
+    }
     if (this.apiKey) {
       h["X-API-Key"] = this.apiKey;
       h["Authorization"] = `Bearer ${this.apiKey}`;
@@ -503,6 +572,7 @@ export class ToggleNodeClient {
               return;
             }
           }
+          this.watcher.start();
           this.setState("on");
         } catch {
           if (this.destroyed) {

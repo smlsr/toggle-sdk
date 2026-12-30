@@ -16,6 +16,8 @@ from ttec_toggle.version import INSTRUMENTATION_SCOPE_NAME, VERSION
 METRIC_EVALUATIONS = "toggle.sdk.evaluations"
 METRIC_EVALUATION_DURATION = "toggle.sdk.evaluation.duration"
 METRIC_PROVIDER_STATE = "toggle.sdk.provider.state"
+METRIC_FLAG_QUERIES = "toggle.sdk.flag.queries"
+METRIC_FLAG_MISSES = "toggle.sdk.flag.misses"
 
 
 class State(str, Enum):
@@ -66,6 +68,16 @@ class ToggleMetrics:
             name=METRIC_PROVIDER_STATE,
             description="Current Toggle SDK provider state (0=off, 1=on, 2=degraded, 3=misconfigured)",
         )
+        self._flag_queries = meter.create_counter(
+            name=METRIC_FLAG_QUERIES,
+            unit="{query}",
+            description="Total typed feature flag queries evaluated by the Toggle Python SDK",
+        )
+        self._flag_misses = meter.create_counter(
+            name=METRIC_FLAG_MISSES,
+            unit="{miss}",
+            description="Total unprovisioned or type-mismatched flag misses in the Toggle Python SDK",
+        )
 
     def record_evaluation(
         self,
@@ -90,6 +102,20 @@ class ToggleMetrics:
             attrs["feature_flag.version"] = flag_version
         self._evaluations.add(1, attrs)
         self._duration.record(duration_us, attrs)
+
+    def record_query(self, *, value_kind: str, outcome: str, error_type: str = "") -> None:
+        q_attrs: dict[str, str] = {
+            "feature_flag.set.id": self.flag_set,
+            "value_kind": value_kind or "unknown",
+            "outcome": outcome or "hit",
+            "toggle.sdk.version": VERSION,
+        }
+        self._flag_queries.add(1, q_attrs)
+        if outcome in ("miss", "type_mismatch"):
+            m_attrs = dict(q_attrs)
+            if error_type:
+                m_attrs["error.type"] = error_type
+            self._flag_misses.add(1, m_attrs)
 
     def record_state(self, state: State) -> None:
         self._state.set(

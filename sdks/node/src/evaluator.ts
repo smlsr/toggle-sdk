@@ -6,6 +6,7 @@ import {
   type FlagValue,
 } from "./scopes.js";
 import { userAgent } from "./version.js";
+import { classifyWatcherOutcome, type WatcherTelemetry } from "./watcher.js";
 
 export interface GOFFRule {
   readonly name?: string;
@@ -195,6 +196,7 @@ export class LocalRuleEvaluator {
   private readonly pollIntervalMs: number;
   private readonly fetchImpl: typeof fetch;
   private readonly metrics?: ToggleNodeMetrics;
+  private readonly watcher?: WatcherTelemetry;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(options: {
@@ -204,6 +206,7 @@ export class LocalRuleEvaluator {
     pollIntervalMs?: number;
     fetchImpl?: typeof fetch;
     metrics?: ToggleNodeMetrics;
+    watcher?: WatcherTelemetry;
   }) {
     this.flags = { ...(options.initialFlags ?? {}) };
     this.endpoint = (options.endpoint ?? "").trim().replace(/\/+$/, "");
@@ -211,6 +214,7 @@ export class LocalRuleEvaluator {
     this.pollIntervalMs = options.pollIntervalMs ?? 10_000;
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
     this.metrics = options.metrics;
+    this.watcher = options.watcher;
   }
 
   public setFlags(doc: GOFFFlagDocument, etag = ""): void {
@@ -317,6 +321,8 @@ export class LocalRuleEvaluator {
     }
 
     const durationUs = Number(process.hrtime.bigint() - startNs) / 1000;
+    const outcome = classifyWatcherOutcome(result.reason, result.errorCode);
+    const kind = expectedKind ?? "unknown";
     this.metrics?.recordEvaluation({
       flagKey,
       variant: result.variant,
@@ -325,6 +331,8 @@ export class LocalRuleEvaluator {
       flagVersion: result.version,
       durationUs,
     });
+    this.metrics?.recordQuery(kind, outcome, result.errorCode);
+    this.watcher?.record(flagKey, kind, outcome, result.errorCode);
     return result;
   }
 

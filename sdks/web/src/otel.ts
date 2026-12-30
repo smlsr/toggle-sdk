@@ -5,6 +5,8 @@ import { INSTRUMENTATION_SCOPE_NAME, VERSION } from "./version.js";
 export const METRIC_EVALUATIONS = "toggle.sdk.evaluations";
 export const METRIC_EVALUATION_DURATION = "toggle.sdk.evaluation.duration";
 export const METRIC_PROVIDER_STATE = "toggle.sdk.provider.state";
+export const METRIC_FLAG_QUERIES = "toggle.sdk.flag.queries";
+export const METRIC_FLAG_MISSES = "toggle.sdk.flag.misses";
 
 export interface RecordedWebMetricEvent {
   readonly flagKey: string;
@@ -21,6 +23,8 @@ export class ToggleWebMetrics {
   private readonly flagSet: string;
   private readonly evaluations: Counter;
   private readonly duration: Histogram;
+  private readonly flagQueries: Counter;
+  private readonly flagMisses: Counter;
   private readonly otlpEndpoint: string | undefined;
   private readonly fetchImpl: typeof fetch | undefined;
   private readonly recentEvents: RecordedWebMetricEvent[] = [];
@@ -44,6 +48,14 @@ export class ToggleWebMetrics {
     this.duration = meter.createHistogram(METRIC_EVALUATION_DURATION, {
       description: "Browser feature flag evaluation latency in microseconds",
       unit: "us",
+    });
+    this.flagQueries = meter.createCounter(METRIC_FLAG_QUERIES, {
+      description: "Total typed browser feature flag queries",
+      unit: "{query}",
+    });
+    this.flagMisses = meter.createCounter(METRIC_FLAG_MISSES, {
+      description: "Total unprovisioned or type-mismatched browser flag misses",
+      unit: "{miss}",
     });
     const stateGauge = meter.createObservableGauge(METRIC_PROVIDER_STATE, {
       description: "Current Toggle Web SDK state (0=off, 1=on, 2=degraded, 3=misconfigured)",
@@ -105,6 +117,23 @@ export class ToggleWebMetrics {
 
     if (this.otlpEndpoint && this.fetchImpl) {
       void this.emitOTLPBeacon(attrs, event.durationUs);
+    }
+  }
+
+  public recordQuery(valueKind: string, outcome: string, errorType = ""): void {
+    const qAttrs: Record<string, string> = {
+      "feature_flag.set.id": this.flagSet,
+      value_kind: valueKind || "unknown",
+      outcome: outcome || "hit",
+      "toggle.sdk.version": VERSION,
+    };
+    this.flagQueries.add(1, qAttrs);
+    if (outcome === "miss" || outcome === "type_mismatch") {
+      const mAttrs: Record<string, string> = { ...qAttrs };
+      if (errorType) {
+        mAttrs["error.type"] = errorType;
+      }
+      this.flagMisses.add(1, mAttrs);
     }
   }
 

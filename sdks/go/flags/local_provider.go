@@ -30,6 +30,7 @@ type flagSnapshot struct {
 type LocalProvider struct {
 	snap         atomic.Pointer[flagSnapshot]
 	metrics      *Metrics
+	watcher      *WatcherTelemetry
 	logger       *slog.Logger
 	endpoint     string
 	apiKey       string
@@ -49,6 +50,7 @@ type LocalProviderConfig struct {
 	HTTPClient   *http.Client
 	PollInterval time.Duration
 	Metrics      *Metrics
+	Watcher      *WatcherTelemetry
 	Logger       *slog.Logger
 }
 
@@ -71,6 +73,7 @@ func NewLocalProvider(cfg LocalProviderConfig) *LocalProvider {
 	copied := cloneFlagDoc(cfg.InitialFlags)
 	p := &LocalProvider{
 		metrics:      cfg.Metrics,
+		watcher:      cfg.Watcher,
 		logger:       logger,
 		endpoint:     strings.TrimRight(strings.TrimSpace(cfg.Endpoint), "/"),
 		apiKey:       strings.TrimSpace(cfg.APIKey),
@@ -220,7 +223,7 @@ func (p *LocalProvider) BooleanEvaluation(ctx context.Context, flagKey string, d
 		}
 		b = defaultValue
 	}
-	p.record(ctx, flagKey, detail, time.Since(start))
+	p.record(ctx, flagKey, "boolean", detail, time.Since(start))
 	return openfeature.BoolResolutionDetail{
 		Value:                    b,
 		ProviderResolutionDetail: detail,
@@ -239,7 +242,7 @@ func (p *LocalProvider) StringEvaluation(ctx context.Context, flagKey string, de
 		}
 		s = defaultValue
 	}
-	p.record(ctx, flagKey, detail, time.Since(start))
+	p.record(ctx, flagKey, "string", detail, time.Since(start))
 	return openfeature.StringResolutionDetail{
 		Value:                    s,
 		ProviderResolutionDetail: detail,
@@ -258,7 +261,7 @@ func (p *LocalProvider) FloatEvaluation(ctx context.Context, flagKey string, def
 		}
 		f = defaultValue
 	}
-	p.record(ctx, flagKey, detail, time.Since(start))
+	p.record(ctx, flagKey, "number", detail, time.Since(start))
 	return openfeature.FloatResolutionDetail{
 		Value:                    f,
 		ProviderResolutionDetail: detail,
@@ -277,7 +280,7 @@ func (p *LocalProvider) IntEvaluation(ctx context.Context, flagKey string, defau
 		}
 		n = defaultValue
 	}
-	p.record(ctx, flagKey, detail, time.Since(start))
+	p.record(ctx, flagKey, "number", detail, time.Since(start))
 	return openfeature.IntResolutionDetail{
 		Value:                    n,
 		ProviderResolutionDetail: detail,
@@ -288,7 +291,7 @@ func (p *LocalProvider) IntEvaluation(ctx context.Context, flagKey string, defau
 func (p *LocalProvider) ObjectEvaluation(ctx context.Context, flagKey string, defaultValue any, flatCtx openfeature.FlattenedContext) openfeature.InterfaceResolutionDetail {
 	start := time.Now()
 	val, detail := p.evaluate(flagKey, defaultValue, flatCtx, 0)
-	p.record(ctx, flagKey, detail, time.Since(start))
+	p.record(ctx, flagKey, "object", detail, time.Since(start))
 	return openfeature.InterfaceResolutionDetail{
 		Value:                    val,
 		ProviderResolutionDetail: detail,
@@ -400,16 +403,20 @@ func (p *LocalProvider) prerequisitesSatisfied(rawDeps any, flatCtx openfeature.
 	return true
 }
 
-func (p *LocalProvider) record(ctx context.Context, flagKey string, detail openfeature.ProviderResolutionDetail, elapsed time.Duration) {
-	if p.metrics == nil {
-		return
-	}
+func (p *LocalProvider) record(ctx context.Context, flagKey, valueKind string, detail openfeature.ProviderResolutionDetail, elapsed time.Duration) {
 	flagVersion := ""
 	if v, ok := detail.FlagMetadata["version"].(string); ok {
 		flagVersion = v
 	}
 	errCode := resolutionErrorCode(detail.ResolutionError)
-	p.metrics.RecordEvaluation(ctx, flagKey, detail.Variant, string(detail.Reason), errCode, flagVersion, elapsed)
+	outcome := classifyOutcome(string(detail.Reason), errCode)
+	if p.metrics != nil {
+		p.metrics.RecordEvaluation(ctx, flagKey, detail.Variant, string(detail.Reason), errCode, flagVersion, elapsed)
+		p.metrics.RecordQuery(ctx, valueKind, outcome, errCode)
+	}
+	if p.watcher != nil {
+		p.watcher.Record(flagKey, valueKind, outcome, errCode)
+	}
 }
 
 func resolutionErrorCode(err openfeature.ResolutionError) string {

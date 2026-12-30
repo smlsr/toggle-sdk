@@ -11,7 +11,12 @@ from typing import Any
 
 from ttec_toggle.evaluator import EvaluationDetails
 from ttec_toggle.metrics import ToggleMetrics
-from ttec_toggle.version import user_agent
+from ttec_toggle.version import VERSION, user_agent
+from ttec_toggle.watcher import (
+    WatcherTelemetry,
+    classify_watcher_outcome,
+    infer_value_kind,
+)
 
 
 class OFREPClient:
@@ -22,20 +27,29 @@ class OFREPClient:
         *,
         endpoint: str,
         api_key: str,
+        service_name: str = "",
         timeout_seconds: float = 5.0,
         metrics: ToggleMetrics | None = None,
+        watcher: WatcherTelemetry | None = None,
     ) -> None:
         self._endpoint = endpoint.strip().rstrip("/")
         self._api_key = api_key.strip()
+        self._service_name = service_name.strip()
         self._timeout = timeout_seconds
         self._metrics = metrics
+        self._watcher = watcher
 
-    def _headers(self) -> dict[str, str]:
+    def _headers(self, value_kind: str = "") -> dict[str, str]:
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/json",
             "User-Agent": user_agent(),
+            "X-Toggle-SDK": f"toggle-python/{VERSION}",
         }
+        if self._service_name:
+            headers["X-Toggle-Service"] = self._service_name
+        if value_kind:
+            headers["X-Toggle-Value-Kind"] = value_kind
         if self._api_key:
             headers["X-API-Key"] = self._api_key
             headers["Authorization"] = f"Bearer {self._api_key}"
@@ -93,8 +107,10 @@ class OFREPClient:
         expected_type: type | tuple[type, ...] | None = None,
     ) -> EvaluationDetails:
         started = time.perf_counter_ns()
-        details = self._evaluate_once(flag_key, default_value, context, expected_type)
+        value_kind = infer_value_kind(expected_type, default_value)
+        details = self._evaluate_once(flag_key, default_value, context, expected_type, value_kind)
         elapsed_us = (time.perf_counter_ns() - started) / 1000.0
+        outcome = classify_watcher_outcome(details.reason, details.error_code)
         if self._metrics is not None:
             self._metrics.record_evaluation(
                 flag_key=flag_key,
@@ -104,6 +120,13 @@ class OFREPClient:
                 flag_version=str(details.flag_metadata.get("version", "")),
                 duration_us=elapsed_us,
             )
+            self._metrics.record_query(
+                value_kind=value_kind,
+                outcome=outcome,
+                error_type=details.error_code,
+            )
+        if self._watcher is not None:
+            self._watcher.record(flag_key, value_kind, outcome, details.error_code)
         return details
 
     def _evaluate_once(
@@ -112,6 +135,7 @@ class OFREPClient:
         default_value: Any,
         context: dict[str, Any],
         expected_type: type | tuple[type, ...] | None,
+        value_kind: str = "",
     ) -> EvaluationDetails:
         if self._endpoint_disabled():
             return EvaluationDetails(
@@ -133,7 +157,7 @@ class OFREPClient:
         req = urllib.request.Request(
             f"{self._endpoint}/ofrep/v1/evaluate/flags/{encoded_key}",
             data=payload,
-            headers=self._headers(),
+            headers=self._headers(value_kind=value_kind),
             method="POST",
         )
         try:

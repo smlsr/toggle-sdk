@@ -14,6 +14,11 @@ from typing import Any
 
 from ttec_toggle.metrics import ToggleMetrics
 from ttec_toggle.version import user_agent
+from ttec_toggle.watcher import (
+    WatcherTelemetry,
+    classify_watcher_outcome,
+    infer_value_kind,
+)
 
 _LOGGER = logging.getLogger("ttec_toggle.evaluator")
 _MAX_PREREQ_DEPTH = 8
@@ -183,6 +188,7 @@ class LocalRuleEvaluator:
         poll_interval_seconds: float = 10.0,
         timeout_seconds: float = 5.0,
         metrics: ToggleMetrics | None = None,
+        watcher: WatcherTelemetry | None = None,
     ) -> None:
         self._lock = threading.RLock()
         self._flags: dict[str, dict[str, Any]] = dict(initial_flags or {})
@@ -192,6 +198,7 @@ class LocalRuleEvaluator:
         self._poll_interval = max(0.05, poll_interval_seconds)
         self._timeout = timeout_seconds
         self._metrics = metrics
+        self._watcher = watcher
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -294,6 +301,8 @@ class LocalRuleEvaluator:
                     error_message=f"flag {flag_key!r} returned {type(val).__name__}",
                 )
         elapsed_us = (time.perf_counter_ns() - started) / 1000.0
+        value_kind = infer_value_kind(expected_type, default_value)
+        outcome = classify_watcher_outcome(details.reason, details.error_code)
         if self._metrics is not None:
             self._metrics.record_evaluation(
                 flag_key=flag_key,
@@ -303,6 +312,13 @@ class LocalRuleEvaluator:
                 flag_version=str(details.flag_metadata.get("version", "")),
                 duration_us=elapsed_us,
             )
+            self._metrics.record_query(
+                value_kind=value_kind,
+                outcome=outcome,
+                error_type=details.error_code,
+            )
+        if self._watcher is not None:
+            self._watcher.record(flag_key, value_kind, outcome, details.error_code)
         return details
 
     def _evaluate_internal(

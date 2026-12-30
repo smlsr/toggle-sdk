@@ -16,6 +16,8 @@ from ttec_toggle.evaluator import EvaluationDetails, LocalRuleEvaluator, evaluat
 from ttec_toggle.metrics import (
     METRIC_EVALUATION_DURATION,
     METRIC_EVALUATIONS,
+    METRIC_FLAG_MISSES,
+    METRIC_FLAG_QUERIES,
     METRIC_PROVIDER_STATE,
     CloudLoggingFormatter,
     State,
@@ -33,10 +35,20 @@ from ttec_toggle.scopes import (
     hash_sensitive_value,
 )
 from ttec_toggle.version import VERSION, VERSION_HEADER, user_agent, validate_version
+from ttec_toggle.watcher import (
+    DEFAULT_MAX_WATCHER_UNKNOWN_KEYS,
+    DEFAULT_WATCHER_FLUSH_INTERVAL_SECONDS,
+    WATCHER_OVERFLOW_FLAG_KEY,
+    WatcherTelemetry,
+    classify_watcher_outcome,
+    derive_watcher_endpoint,
+)
 
 __all__ = [
     "ADDIScope",
     "CloudLoggingFormatter",
+    "DEFAULT_MAX_WATCHER_UNKNOWN_KEYS",
+    "DEFAULT_WATCHER_FLUSH_INTERVAL_SECONDS",
     "EdgeScope",
     "EvaluationDetails",
     "EvaluationMode",
@@ -44,6 +56,8 @@ __all__ = [
     "LocalRuleEvaluator",
     "METRIC_EVALUATIONS",
     "METRIC_EVALUATION_DURATION",
+    "METRIC_FLAG_MISSES",
+    "METRIC_FLAG_QUERIES",
     "METRIC_PROVIDER_STATE",
     "NoopProvider",
     "OFREPClient",
@@ -55,7 +69,11 @@ __all__ = [
     "ToggleProvider",
     "VERSION",
     "VERSION_HEADER",
+    "WATCHER_OVERFLOW_FLAG_KEY",
+    "WatcherTelemetry",
     "bind_scope",
+    "classify_watcher_outcome",
+    "derive_watcher_endpoint",
     "evaluate_query",
     "flags_enabled",
     "get_active_scope",

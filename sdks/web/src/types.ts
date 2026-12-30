@@ -41,6 +41,7 @@ export interface EvaluationResult<T extends FlagValue> {
 export interface ToggleAppConfig {
   readonly flagsEnabled?: boolean;
   readonly flagsEndpoint?: string;
+  readonly flagsWatcherEndpoint?: string;
 }
 
 export interface ToggleWebClientOptions {
@@ -48,6 +49,7 @@ export interface ToggleWebClientOptions {
   readonly sseUrl?: string;
   readonly mode?: RefreshMode;
   readonly flagSet?: string;
+  readonly serviceName?: string;
   readonly getToken?: () => string | null | undefined | Promise<string | null | undefined>;
   readonly getContext?: () => Record<string, unknown>;
   readonly intervalMs?: number;
@@ -58,6 +60,11 @@ export interface ToggleWebClientOptions {
   readonly fetchImpl?: typeof fetch;
   readonly eventSourceFactory?: (url: string) => EventSourceLike;
   readonly otlpMetricsEndpoint?: string;
+  readonly watcherEndpoint?: string;
+  readonly watcherApiKey?: string;
+  readonly watcherFlushIntervalMs?: number;
+  readonly watcherEnabled?: boolean;
+  readonly offline?: boolean;
 }
 
 export interface EventSourceLike {

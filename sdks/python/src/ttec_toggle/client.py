@@ -17,6 +17,11 @@ from ttec_toggle.metrics import State, ToggleMetrics
 from ttec_toggle.ofrep import OFREPClient
 from ttec_toggle.scopes import Scope, get_active_scope
 from ttec_toggle.version import VERSION, VERSION_HEADER
+from ttec_toggle.watcher import (
+    DEFAULT_WATCHER_FLUSH_INTERVAL_SECONDS,
+    WatcherTelemetry,
+    derive_watcher_endpoint,
+)
 
 _LOGGER = logging.getLogger("ttec_toggle")
 
@@ -112,6 +117,10 @@ class ToggleProvider:
         feature_flags_enabled: bool | None = None,
         meter_provider: MeterProvider | None = None,
         logger: logging.Logger | None = None,
+        watcher_endpoint: str | None = None,
+        watcher_flush_interval_seconds: float | None = None,
+        watcher_enabled: bool | None = None,
+        offline: bool = False,
     ) -> None:
         self.service = service
         self.flag_set = flag_set or os.getenv("TOGGLE_FLAG_SET") or service
@@ -119,10 +128,12 @@ class ToggleProvider:
         self.metrics = ToggleMetrics(flag_set=self.flag_set, meter_provider=meter_provider)
 
         self._lock = threading.RLock()
+        self._lifecycle_lock = threading.Lock()
         self._state: State = State.OFF
         self._active: FeatureProvider = NoopProvider()
         self._local: LocalRuleEvaluator | None = None
         self._stop_retry = threading.Event()
+        self._shutdown = False
         self._retry_thread: threading.Thread | None = None
 
         eff_endpoint = (
@@ -145,6 +156,13 @@ class ToggleProvider:
             if bootstrap_timeout_seconds is not None
             else _parse_ms_env("TOGGLE_BOOTSTRAP_TIMEOUT_MS", 1.0)
         )
+        eff_watcher_interval = (
+            watcher_flush_interval_seconds
+            if watcher_flush_interval_seconds is not None
+            else _parse_ms_env(
+                "TOGGLE_WATCHER_FLUSH_INTERVAL_MS", DEFAULT_WATCHER_FLUSH_INTERVAL_SECONDS
+            )
+        )
 
         kill_off = (
             (not feature_flags_enabled)
@@ -154,18 +172,58 @@ class ToggleProvider:
                 or _is_kill_switch_off(os.getenv("TOGGLE_ENABLED"))
             )
         )
+
+        eff_watcher_ep = (
+            watcher_endpoint
+            if watcher_endpoint is not None
+            else _resolve_env_first("TOGGLE_WATCHER_ENDPOINT", "TOGGLE_INGEST_URL")
+        ).strip()
+        # In OFREP mode, every evaluation hits Toggle's OFREP server with X-Toggle-SDK,
+        # X-Toggle-Service, and X-Toggle-Value-Kind headers so the server captures queries/misses
+        # directly; disabling client-side /ingest/v1/watcher flushes prevents double-counting.
+        watcher_disabled = (watcher_enabled is False) or (mode == EvaluationMode.OFREP)
+        if watcher_disabled:
+            eff_watcher_ep = ""
+        elif (
+            not eff_watcher_ep
+            and not offline
+            and not kill_off
+            and not _is_disabled(eff_endpoint)
+            and not _is_disabled(eff_key)
+        ):
+            if mode == EvaluationMode.LOCAL:
+                eff_watcher_ep = derive_watcher_endpoint(eff_endpoint)
+
+        self.watcher = WatcherTelemetry(
+            endpoint=eff_watcher_ep,
+            api_key=eff_key,
+            service_name=self.service,
+            flush_interval_seconds=eff_watcher_interval,
+            offline=(
+                offline
+                or kill_off
+                or watcher_disabled
+                or _is_disabled(eff_endpoint)
+                or _is_disabled(eff_key)
+            ),
+        )
+
         if kill_off:
             self._set_state(State.OFF)
             return
 
-        if static_flags is not None and _is_disabled(eff_endpoint):
-            local = LocalRuleEvaluator(initial_flags=static_flags, metrics=self.metrics)
+        if static_flags is not None and (offline or _is_disabled(eff_endpoint)):
+            local = LocalRuleEvaluator(
+                initial_flags=static_flags,
+                metrics=self.metrics,
+                watcher=self.watcher,
+            )
             self._local = local
             self._active = local
             self._set_state(State.ON)
             return
 
-        if _is_disabled(eff_endpoint):
+        if offline or _is_disabled(eff_endpoint):
             self._set_state(State.OFF)
             return
 
@@ -177,16 +235,26 @@ class ToggleProvider:
             return
 
         if mode == EvaluationMode.OFREP:
-            ofrep = OFREPClient(endpoint=eff_endpoint, api_key=eff_key, metrics=self.metrics)
+            ofrep = OFREPClient(
+                endpoint=eff_endpoint,
+                api_key=eff_key,
+                service_name=self.service,
+                metrics=self.metrics,
+            )
             try:
                 ofrep.ping(timeout_seconds=eff_bootstrap_timeout)
             except Exception as exc:  # noqa: BLE001
                 self.logger.warning("toggle OFREP endpoint unreachable at start: %s", exc)
                 self._set_state(State.DEGRADED)
+
+                def _recover_ofrep() -> FeatureProvider:
+                    ofrep.ping()
+                    return ofrep
+
                 self._start_retry(
                     retry_initial_seconds,
                     retry_max_seconds,
-                    lambda: (ofrep.ping(), ofrep)[1],
+                    _recover_ofrep,
                 )
                 return
             self._active = ofrep
@@ -199,6 +267,7 @@ class ToggleProvider:
             api_key=eff_key,
             poll_interval_seconds=eff_poll,
             metrics=self.metrics,
+            watcher=self.watcher,
         )
         self._local = local
         try:
@@ -209,13 +278,18 @@ class ToggleProvider:
 
             def _recover() -> FeatureProvider:
                 local.refresh()
-                local.start_polling()
+                with self._lifecycle_lock:
+                    if self._shutdown or self._stop_retry.is_set():
+                        return local
+                    local.start_polling()
+                    self.watcher.start()
                 return local
 
             self._start_retry(retry_initial_seconds, retry_max_seconds, _recover)
             return
 
         local.start_polling()
+        self.watcher.start()
         self._active = local
         self._set_state(State.ON)
 
@@ -247,8 +321,11 @@ class ToggleProvider:
                     delay = min(cap, delay * 2.0)
                     continue
                 with self._lock:
+                    if self._shutdown or self._stop_retry.is_set():
+                        return
                     self._active = prov
-                self._set_state(State.ON)
+                    self._state = State.ON
+                self.metrics.record_state(State.ON)
                 return
 
         self._retry_thread = threading.Thread(
@@ -280,13 +357,32 @@ class ToggleProvider:
             active = self._active
         return active.evaluate(flag_key, default_value, context, expected_type)
 
+    def flush_watcher(self) -> None:
+        if self.enabled:
+            self.watcher.flush()
+
     def shutdown(self) -> None:
-        self._stop_retry.set()
-        if self._retry_thread is not None:
-            self._retry_thread.join(timeout=2.0)
+        # Serialize background thread teardown with _recover() using _lifecycle_lock (NOT _lock)
+        # so concurrent flag evaluations never block on thread joins or synchronous HTTP flushes.
+        with self._lifecycle_lock:
+            with self._lock:
+                self._shutdown = True
+            self._stop_retry.set()
+            retry_thread = self._retry_thread
             self._retry_thread = None
-        if self._local is not None:
-            self._local.shutdown()
+        if retry_thread is not None:
+            retry_thread.join(timeout=2.0)
+        with self._lifecycle_lock:
+            self.watcher.stop()
+            local = self._local
+            self._local = None
+        if local is not None:
+            local.shutdown()
+        if self.enabled and self.watcher.can_flush() and self.watcher.has_pending():
+            try:
+                self.watcher.flush()
+            except Exception:  # noqa: BLE001
+                pass
 
 
 class ToggleClient:
@@ -363,13 +459,16 @@ class ToggleClient:
         self, flag_key: str, default_value: Any, scope: Scope | Mapping[str, Any] | None = None
     ) -> EvaluationDetails:
         return self.provider.evaluate(
-            flag_key, default_value, self._resolve_context(scope), expected_type=None
+            flag_key, default_value, self._resolve_context(scope), expected_type=object
         )
 
     def get_object_value(
         self, flag_key: str, default_value: Any, scope: Scope | Mapping[str, Any] | None = None
     ) -> Any:
         return self.get_object_details(flag_key, default_value, scope).value
+
+    def flush_watcher(self) -> None:
+        self.provider.flush_watcher()
 
     def shutdown(self) -> None:
         self.provider.shutdown()

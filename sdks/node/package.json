@@ -1,13 +1,16 @@
 {
   "name": "@ttec/toggle-node",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Toggle Node/BFF SDK with AsyncLocalStorage scopes, Express/Fastify/Fetch middleware, SSR bootstrap hydration, and OpenTelemetry metrics",
+  "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "LICENSE",
+    "NOTICE"
   ],
   "exports": {
     ".": {

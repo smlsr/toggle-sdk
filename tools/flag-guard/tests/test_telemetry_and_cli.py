@@ -13,10 +13,14 @@ from flag_guard.telemetry import build_otlp_metrics_payload, export_otlp_metrics
 from flag_guard.version import VERSION_PATTERN, get_version
 
 
+def _expected_base_version() -> str:
+    return (Path(__file__).resolve().parents[3] / "VERSION").read_text(encoding="utf-8").strip()
+
+
 def test_version_matches_five_component_standard():
     ver = get_version()
     assert VERSION_PATTERN.match(ver), f"unexpected version format: {ver}"
-    assert ver.startswith("1.0.0.1.")
+    assert ver.startswith(f"{_expected_base_version()}.")
 
 
 def test_version_prefers_baked_release_version_when_present(monkeypatch):
@@ -37,7 +41,8 @@ def test_cli_version_flag(capsys):
     except SystemExit as exc:
         assert exc.code == 0
     out = capsys.readouterr().out.strip()
-    assert re.match(r"^1\.0\.0\.1\.[0-9a-f]{7}$", out)
+    expected_base = re.escape(_expected_base_version())
+    assert re.match(rf"^{expected_base}\.[0-9a-f]{{7}}$", out)
 
 
 def test_otlp_metrics_payload_and_http_export():

@@ -13,6 +13,13 @@ import {
   type ToggleWebClientOptions,
 } from "./types.js";
 import { VERSION } from "./version.js";
+import {
+  DEFAULT_WATCHER_FLUSH_INTERVAL_MS,
+  WatcherTelemetry,
+  classifyWatcherOutcome,
+  deriveWatcherEndpoint,
+  type WatcherValueKind,
+} from "./watcher.js";
 
 declare global {
   interface Window {
@@ -84,8 +91,11 @@ export class ToggleWebClient {
   private readonly fetchImpl: typeof fetch;
   private readonly eventSourceFactory?: (url: string) => EventSourceLike;
   private readonly runtimeConfig?: ToggleAppConfig;
+  private readonly serviceName: string;
+  private readonly offline: boolean;
 
   public readonly metrics: ToggleWebMetrics;
+  public readonly watcher: WatcherTelemetry;
 
   private flags: Record<string, FlagEntry> = {};
   private state: ToggleProviderState = "off";
@@ -100,6 +110,7 @@ export class ToggleWebClient {
   private listeners: Set<Listener> = new Set();
   private started = false;
   private destroyed = false;
+  private hasLoadedSnapshot = false;
   private pollAfterSeconds = 30;
   private revision = 0;
 
@@ -127,11 +138,36 @@ export class ToggleWebClient {
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
     this.eventSourceFactory = options.eventSourceFactory;
     this.runtimeConfig = options.runtimeConfig;
+    this.serviceName = (options.serviceName ?? options.flagSet ?? "web").trim();
+    this.offline = Boolean(options.offline);
 
     this.metrics = new ToggleWebMetrics({
       flagSet: options.flagSet ?? "web",
       otlpEndpoint: options.otlpMetricsEndpoint,
       fetchImpl: this.fetchImpl,
+    });
+
+    const explicitWatcherEp = (
+      options.watcherEndpoint ??
+      options.runtimeConfig?.flagsWatcherEndpoint ??
+      (typeof window !== "undefined" ? window.__APP_CONFIG__?.flagsWatcherEndpoint : undefined) ??
+      ""
+    ).trim();
+    let watcherEp = explicitWatcherEp;
+    if (options.watcherEnabled === false) {
+      watcherEp = "";
+    } else if (!watcherEp && options.watcherEnabled === true && !this.isEndpointDisabled()) {
+      watcherEp = deriveWatcherEndpoint(this.endpoint);
+    }
+
+    this.watcher = new WatcherTelemetry({
+      endpoint: watcherEp,
+      apiKey: options.watcherApiKey,
+      serviceName: this.serviceName,
+      getToken: this.getToken,
+      fetchImpl: this.fetchImpl,
+      flushIntervalMs: options.watcherFlushIntervalMs ?? DEFAULT_WATCHER_FLUSH_INTERVAL_MS,
+      offline: this.offline || this.isConfigDisabled(),
     });
 
     const bootstrap =
@@ -140,6 +176,7 @@ export class ToggleWebClient {
 
     if (bootstrap) {
       this.flags = normalizeFlags(bootstrap.flags);
+      this.hasLoadedSnapshot = true;
       if (bootstrap.etag) {
         this.etag = bootstrap.etag;
       }
@@ -181,7 +218,7 @@ export class ToggleWebClient {
     }
     this.started = true;
 
-    if (this.isConfigDisabled()) {
+    if (this.offline || this.isConfigDisabled()) {
       this.setState("off");
       return;
     }
@@ -205,18 +242,33 @@ export class ToggleWebClient {
       document.addEventListener("visibilitychange", this.onVisibilityChange);
     }
     this.connectSSE();
+    this.watcher.start();
     this.scheduleNextPoll();
+  }
+
+  public async flushWatcher(): Promise<void> {
+    if (this.offline || this.isConfigDisabled() || this.state === "off") {
+      return;
+    }
+    await this.watcher.flush();
   }
 
   public stop(): void {
     this.destroyed = true;
     this.started = false;
     this.refreshSeq += 1;
+    this.watcher.stop();
+    if (!this.offline && !this.isConfigDisabled() && this.state === "on" && this.watcher.canFlush() && this.watcher.hasPending()) {
+      void this.watcher.flush().catch(() => {
+        // Ignore shutdown telemetry flush errors.
+      });
+    }
     this.abortPendingRefresh();
     this.detachBackgroundWork();
   }
 
   private detachBackgroundWork(): void {
+    this.watcher.stop();
     if (this.pollTimer !== null) {
       clearTimeout(this.pollTimer);
       this.pollTimer = null;
@@ -242,7 +294,7 @@ export class ToggleWebClient {
   }
 
   public async refresh(): Promise<void> {
-    if (this.destroyed || this.isEndpointDisabled() || this.isConfigDisabled()) {
+    if (this.destroyed || this.offline || this.isEndpointDisabled() || this.isConfigDisabled()) {
       return;
     }
 
@@ -310,6 +362,10 @@ export class ToggleWebClient {
           break;
         case "ofrep":
           headers["Content-Type"] = "application/json";
+          headers["X-Toggle-SDK"] = `toggle-web/${VERSION}`;
+          if (this.serviceName) {
+            headers["X-Toggle-Service"] = this.serviceName;
+          }
           response = await this.fetchImpl(this.endpoint, {
             method: "POST",
             headers,
@@ -398,7 +454,7 @@ export class ToggleWebClient {
       };
     }
 
-    this.recordMetric(result, (performance.now() - start) * 1000);
+    this.recordMetric(result, "boolean", (performance.now() - start) * 1000);
     return result;
   }
 
@@ -436,7 +492,7 @@ export class ToggleWebClient {
       };
     }
 
-    this.recordMetric(result, (performance.now() - start) * 1000);
+    this.recordMetric(result, "string", (performance.now() - start) * 1000);
     return result;
   }
 
@@ -474,7 +530,7 @@ export class ToggleWebClient {
       };
     }
 
-    this.recordMetric(result, (performance.now() - start) * 1000);
+    this.recordMetric(result, "number", (performance.now() - start) * 1000);
     return result;
   }
 
@@ -515,12 +571,13 @@ export class ToggleWebClient {
       };
     }
 
-    this.recordMetric(result, (performance.now() - start) * 1000);
+    this.recordMetric(result, "object", (performance.now() - start) * 1000);
     return result;
   }
 
   public setLocalSnapshot(snapshot: FlagSnapshot): void {
     this.flags = normalizeFlags(snapshot.flags);
+    this.hasLoadedSnapshot = true;
     if (snapshot.etag) {
       this.etag = snapshot.etag;
     }
@@ -552,6 +609,7 @@ export class ToggleWebClient {
         }
       }
       this.flags = next;
+      this.hasLoadedSnapshot = true;
       if (etag) {
         this.etag = etag;
       }
@@ -567,6 +625,7 @@ export class ToggleWebClient {
       this.pollAfterSeconds = pollSec;
     }
     this.flags = normalizeFlags(rawFlags);
+    this.hasLoadedSnapshot = true;
     if (etag) {
       this.etag = etag;
     }
@@ -657,7 +716,11 @@ export class ToggleWebClient {
     return appConfigEnabled === false || this.runtimeConfig?.flagsEnabled === false;
   }
 
-  private recordMetric<T extends FlagValue>(res: EvaluationResult<T>, durationUs: number): void {
+  private recordMetric<T extends FlagValue>(
+    res: EvaluationResult<T>,
+    valueKind: WatcherValueKind,
+    durationUs: number,
+  ): void {
     this.metrics.recordEvaluation({
       flagKey: res.flagKey,
       variant: res.variant,
@@ -666,6 +729,16 @@ export class ToggleWebClient {
       flagVersion: res.version,
       durationUs,
     });
+    if (this.state !== "off") {
+      // Do not emit false FLAG_NOT_FOUND watcher misses before a snapshot has ever loaded
+      // (for example during a startup outage when `this.flags` is still empty and state is degraded).
+      if (!this.hasLoadedSnapshot && res.errorType === "FLAG_NOT_FOUND") {
+        return;
+      }
+      const outcome = classifyWatcherOutcome(res.reason, res.errorType);
+      this.metrics.recordQuery(valueKind, outcome, res.errorType);
+      this.watcher.record(res.flagKey, valueKind, outcome, res.errorType);
+    }
   }
 }
 
