@@ -2,7 +2,7 @@
 
 Automated public client-SDK and static-hygiene linter distribution mirror published from `TTEC-Digital-Humanify/toggle`.
 
-- **Current Release:** `1.0.0.9.51072c9` (semver tag `v1.0.9`, Go SDK tag `sdks/go/v1.0.9`, floating major tag `v1`)
+- **Current Release:** `1.0.0.10.970e050` (semver tag `v1.0.10`, Go SDK tag `sdks/go/v1.0.10`, floating major tag `v1`)
 - **Zero Auth Required:** Works directly from external AI coding workers, GitHub Actions, Bitbucket Pipelines, and developer laptops with no `GOPRIVATE`, private git tokens, or registry logins.
 - **Contents:** Thin client SDKs (`sdks/go`, `sdks/web`, `sdks/node`, `sdks/python`, `sdks/cpp` C++17/C++20 Zero-Trust 100% In-Memory Desktop SDK + opt-in Qt6 integration) with Hybrid Standard + Big Segments support & ADR-0030/ADR-0031 anti-spoofing, shared golden conformance vectors (`sdks/conformance/`), runnable MIT-licensed multi-language cookbook (`examples/`), `tools/flag-guard` v2, reusable workflow `.github/workflows/flag-guard-reusable.yml`, and prebuilt verifiable artifacts under `packages/` (verified via `packages/SHA256SUMS`). Contains zero internal Toggle control-plane code, Terraform, or credentials.
 
@@ -23,7 +23,7 @@ See [`examples/README.md`](./examples/README.md) for runnable end-to-end project
 
 ```bash
 (
-  go get github.com/smlsr/toggle-sdk/sdks/go@v1.0.9
+  go get github.com/smlsr/toggle-sdk/sdks/go@v1.0.10
   go get github.com/open-feature/go-sdk@v1.21.0
   go mod edit -replace github.com/nikunjy/rules=github.com/go-feature-flag/rules@v0.0.0-20261213172105-a3e13064ce93
   go mod tidy
@@ -35,23 +35,23 @@ See [`examples/README.md`](./examples/README.md) for runnable end-to-end project
 ### Web / React 19 UI (`@ttec/toggle-web`)
 
 ```bash
-npm install https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.9/packages/ttec-toggle-web-1.0.9.tgz
+npm install https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.10/packages/ttec-toggle-web-1.0.10.tgz
 # Or with pnpm:
-# pnpm add https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.9/packages/ttec-toggle-web-1.0.9.tgz
+# pnpm add https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.10/packages/ttec-toggle-web-1.0.10.tgz
 ```
 
 ### Node.js / BFF (`@ttec/toggle-node`)
 
 ```bash
-npm install https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.9/packages/ttec-toggle-node-1.0.9.tgz
+npm install https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.10/packages/ttec-toggle-node-1.0.10.tgz
 # Or with pnpm:
-# pnpm add https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.9/packages/ttec-toggle-node-1.0.9.tgz
+# pnpm add https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.10/packages/ttec-toggle-node-1.0.10.tgz
 ```
 
 ### Python Backend / ML (`ttec-toggle`)
 
 ```bash
-pip install https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.9/packages/ttec_toggle-1.0.0.9-py3-none-any.whl
+pip install https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.10/packages/ttec_toggle-1.0.0.10-py3-none-any.whl
 ```
 
 ### C++17/C++20 Native Desktop (`toggle::desktop_sdk` + opt-in `toggle::qt_integration`)
@@ -60,7 +60,7 @@ pip install https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.9/packages/t
 include(FetchContent)
 FetchContent_Declare(
   toggle_desktop_sdk
-  URL https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.9/packages/toggle-cpp-sdk-1.0.9.tar.gz
+  URL https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.10/packages/toggle-cpp-sdk-1.0.10.tar.gz
   DOWNLOAD_EXTRACT_TIMESTAMP TRUE
 )
 # Optional: set(TOGGLE_WITH_QT ON CACHE BOOL "" FORCE)
@@ -71,7 +71,7 @@ target_link_libraries(my_desktop_app PRIVATE toggle::desktop_sdk)
 ### `flag-guard` v2 CLI & GitHub Actions Reusable Workflow
 
 ```bash
-pip install https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.9/packages/ttec_toggle_flag_guard-1.0.0.9-py3-none-any.whl
+pip install https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.10/packages/ttec_toggle_flag_guard-1.0.0.10-py3-none-any.whl
 flag-guard --version
 ```
 
