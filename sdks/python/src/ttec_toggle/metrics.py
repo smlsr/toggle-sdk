@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """OpenTelemetry metrics and Google Cloud Logging structured JSON formatter."""
 
 from __future__ import annotations
@@ -18,6 +19,11 @@ METRIC_EVALUATION_DURATION = "toggle.sdk.evaluation.duration"
 METRIC_PROVIDER_STATE = "toggle.sdk.provider.state"
 METRIC_FLAG_QUERIES = "toggle.sdk.flag.queries"
 METRIC_FLAG_MISSES = "toggle.sdk.flag.misses"
+METRIC_SEGMENTS_SPOOF_STRIPPED = "toggle.segments.spoof.stripped"
+METRIC_SEGMENTS_LOOKUP_COUNT = "toggle.segments.lookup.count"
+METRIC_SEGMENTS_LOOKUP_DURATION = "toggle.segments.lookup.duration"
+METRIC_SEGMENTS_REPLICA_LAG = "toggle.segments.replica.lag_seconds"
+METRIC_SEGMENTS_STATUS = "toggle.segments.status"
 
 
 class State(str, Enum):
@@ -36,6 +42,13 @@ _STATE_CODES: dict[State, int] = {
     State.MISCONFIGURED: 3,
 }
 
+_SEGMENT_STATUS_CODES: dict[str, int] = {
+    "ok": 0,
+    "stale": 1,
+    "unavailable": 2,
+    "not_configured": 3,
+}
+
 
 class ToggleMetrics:
     """Emits OpenTelemetry metrics for Toggle SDK evaluations and provider state.
@@ -49,6 +62,9 @@ class ToggleMetrics:
         meter_provider: MeterProvider | None = None,
     ) -> None:
         self.flag_set = flag_set
+        self.spoof_stripped_total = 0
+        self.segment_status_code = 3
+        self.segment_lag_seconds = 0.0
         mp = meter_provider if meter_provider is not None else otel_metrics.get_meter_provider()
         meter = mp.get_meter(
             name=INSTRUMENTATION_SCOPE_NAME,
@@ -77,6 +93,30 @@ class ToggleMetrics:
             name=METRIC_FLAG_MISSES,
             unit="{miss}",
             description="Total unprovisioned or type-mismatched flag misses in the Toggle Python SDK",
+        )
+        self._spoof_stripped = meter.create_counter(
+            name=METRIC_SEGMENTS_SPOOF_STRIPPED,
+            unit="{key}",
+            description="Total reserved toggle.* or currentDateTime keys stripped from caller contexts",
+        )
+        self._segment_lookup_count = meter.create_counter(
+            name=METRIC_SEGMENTS_LOOKUP_COUNT,
+            unit="{lookup}",
+            description="Total Big Segment membership lookups by outcome and mode",
+        )
+        self._segment_lookup_duration = meter.create_histogram(
+            name=METRIC_SEGMENTS_LOOKUP_DURATION,
+            unit="ms",
+            description="Big Segment membership lookup duration in milliseconds",
+        )
+        self._segment_replica_lag = meter.create_gauge(
+            name=METRIC_SEGMENTS_REPLICA_LAG,
+            unit="s",
+            description="Age in seconds since the local Big Segment replica last synced",
+        )
+        self._segment_status = meter.create_gauge(
+            name=METRIC_SEGMENTS_STATUS,
+            description="Current Big Segment replica status (0=ok, 1=stale, 2=unavailable, 3=not_configured)",
         )
 
     def record_evaluation(
@@ -126,6 +166,54 @@ class ToggleMetrics:
                 "toggle.sdk.version": VERSION,
             },
         )
+
+    def record_spoof_stripped(self, count: int = 1, entry: str = "sdk") -> None:
+        if count <= 0:
+            return
+        self.spoof_stripped_total += count
+        self._spoof_stripped.add(
+            count,
+            {
+                "entry": entry or "sdk",
+                "feature_flag.set.id": self.flag_set,
+                "toggle.sdk.version": VERSION,
+            },
+        )
+
+    def record_segment_lookup(
+        self,
+        *,
+        outcome: str,
+        mode: str = "replicated",
+        duration_ms: float = 0.0,
+    ) -> None:
+        self._segment_lookup_count.add(
+            1,
+            {
+                "outcome": outcome or "unknown",
+                "mode": mode or "replicated",
+                "feature_flag.set.id": self.flag_set,
+                "toggle.sdk.version": VERSION,
+            },
+        )
+        self._segment_lookup_duration.record(
+            duration_ms,
+            {
+                "mode": mode or "replicated",
+                "feature_flag.set.id": self.flag_set,
+                "toggle.sdk.version": VERSION,
+            },
+        )
+
+    def record_segment_health(self, status: str, lag_seconds: float) -> None:
+        self.segment_status_code = _SEGMENT_STATUS_CODES.get(status, 2)
+        self.segment_lag_seconds = max(0.0, lag_seconds)
+        attrs = {
+            "feature_flag.set.id": self.flag_set,
+            "toggle.sdk.version": VERSION,
+        }
+        self._segment_replica_lag.set(self.segment_lag_seconds, attrs)
+        self._segment_status.set(self.segment_status_code, attrs)
 
 
 class CloudLoggingFormatter(logging.Formatter):

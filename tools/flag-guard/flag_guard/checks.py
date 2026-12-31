@@ -8,12 +8,20 @@ from typing import Any
 
 from .config import ToggleRepoConfig
 from .jira import find
-from .models import CodeReference, Finding, FlagRecord, UnscannableCall
+from .models import (
+    CodeReference,
+    Finding,
+    FlagRecord,
+    ReservedContextViolation,
+    SegmentRecord,
+    UnscannableCall,
+)
 
 JIRA_KEY = re.compile(r"^([A-Z][A-Z0-9]+-\d+)(?:-[a-z])?$")  # HOS-1234 or HOS-1234-a
 PR_KEY = re.compile(r"^PR-\d+$")  # hotfix or one-off, needs a registry entry
 OPS_KEY = re.compile(r"^ops-[a-z0-9]+(?:-[a-z0-9]+)*$")  # permanent operational switch
 SLUG_KEY = re.compile(r"^[a-z][a-z0-9-]{1,199}$")
+SEGMENT_KEY = re.compile(r"^[a-z][a-z0-9_-]{1,127}$")
 
 PERMANENT_NAME_HINTS = ("ops-", "kill-", "perm-", "entitlement-")
 PERMANENT_TAG_HINTS = {"permanent", "ops", "kill-switch", "killswitch", "entitlement"}
@@ -529,6 +537,187 @@ def evaluate_catalog_policy(
                             ),
                             flag_key=key,
                             remediation=f"Archive '{key}' in Toggle if fully removed, or verify it belongs to another flag set.",
+                        )
+                    )
+
+    return findings
+
+
+def check_reserved_context_violations(
+    violations: list[ReservedContextViolation],
+) -> list[Finding]:
+    """Convert ADR-0030 reserved evaluation context key violations into error Findings."""
+    findings: list[Finding] = []
+    for v in violations:
+        findings.append(
+            Finding(
+                rule_id="reserved-context-key",
+                severity="error",
+                message=(
+                    f"Application code sets reserved evaluation context key {v.key!r} at "
+                    f"{v.path}:{v.line} ({v.language}); Toggle strips 'toggle', 'toggle.*', "
+                    "and 'gofeatureflag.currentDateTime' at ingress per ADR-0030"
+                ),
+                flag_key="",
+                path=v.path,
+                line=v.line,
+                remediation=(
+                    "Remove caller-supplied reserved keys ('toggle', 'toggle.*', "
+                    "'gofeatureflag.currentDateTime') and pass business subject attributes "
+                    "(e.g., tenantId, userId, emailHash) so Toggle evaluates segments server-side."
+                ),
+            )
+        )
+    return findings
+
+
+def check_segment_references(
+    *,
+    config: ToggleRepoConfig,
+    catalog: dict[str, FlagRecord] | None = None,
+    references: dict[str, list[CodeReference]] | None = None,
+    manifest_segments: dict[str, SegmentRecord] | None = None,
+    config_path: str = ".toggle.yaml",
+) -> list[Finding]:
+    """Validate segment keys declared in `.toggle.yaml` and referenced by catalog flags."""
+    findings: list[Finding] = []
+    has_segment_catalog = manifest_segments is not None
+    declared_segments = manifest_segments or {}
+    allowed_segments = set(config.segments)
+
+    # 1. Validate segment keys listed in .toggle.yaml
+    for seg_key in config.segments:
+        if not SEGMENT_KEY.match(seg_key):
+            findings.append(
+                Finding(
+                    rule_id="invalid-segment-key",
+                    severity="error",
+                    message=(
+                        f"Segment key {seg_key!r} in {config_path} is invalid; "
+                        "must match ^[a-z][a-z0-9_-]{1,127}$"
+                    ),
+                    flag_key=seg_key,
+                    path=config_path,
+                    line=1,
+                    remediation="Rename the segment key to lowercase alphanumeric with '-' or '_'.",
+                )
+            )
+            continue
+        if has_segment_catalog:
+            seg = declared_segments.get(seg_key)
+            if seg is None:
+                findings.append(
+                    Finding(
+                        rule_id="undeclared-segment",
+                        severity="error",
+                        message=f"Segment {seg_key!r} declared in {config_path} does not exist in the Toggle segment catalog",
+                        flag_key=seg_key,
+                        path=config_path,
+                        line=1,
+                        remediation=f"Create segment {seg_key!r} in Toggle or remove it from {config_path}.",
+                    )
+                )
+            elif seg.status in ("archived", "removed"):
+                findings.append(
+                    Finding(
+                        rule_id="archived-segment",
+                        severity="error",
+                        message=f"Segment {seg_key!r} in {config_path} is '{seg.status}' and must not be referenced",
+                        flag_key=seg_key,
+                        path=config_path,
+                        line=1,
+                        remediation=f"Remove archived segment {seg_key!r} from {config_path}.",
+                    )
+                )
+
+    # 2. Validate segment declarations inside manifest
+    for seg_key, seg in sorted(declared_segments.items()):
+        if not SEGMENT_KEY.match(seg_key):
+            findings.append(
+                Finding(
+                    rule_id="invalid-segment-key",
+                    severity="error",
+                    message=(
+                        f"Segment key {seg_key!r} in manifest is invalid; "
+                        "must match ^[a-z][a-z0-9_-]{1,127}$"
+                    ),
+                    flag_key=seg_key,
+                    remediation="Rename the segment key to lowercase alphanumeric with '-' or '_'.",
+                )
+            )
+
+    # 3. Validate segment references on flags used by this repository
+    if catalog:
+        refs_map = references or {}
+        scope_to_repo = bool(refs_map) or bool(config.flag_sets)
+        for flag_key, record in sorted(catalog.items()):
+            if not record.segments:
+                continue
+            if scope_to_repo:
+                in_refs = flag_key in refs_map
+                in_flag_set = bool(
+                    config.flag_sets
+                    and record.flag_sets
+                    and any(fs in config.flag_sets for fs in record.flag_sets)
+                )
+                if not in_refs and not in_flag_set:
+                    continue
+            first_ref = refs_map.get(flag_key, [None])[0]
+            ref_path = first_ref.path if first_ref is not None else config_path
+            ref_line = first_ref.line if first_ref is not None else 1
+            for seg_key in record.segments:
+                if not SEGMENT_KEY.match(seg_key):
+                    findings.append(
+                        Finding(
+                            rule_id="invalid-segment-key",
+                            severity="error",
+                            message=f"{flag_key}: references invalid segment key {seg_key!r}",
+                            flag_key=flag_key,
+                            path=ref_path,
+                            line=ref_line,
+                            remediation="Use a valid lowercase segment key matching ^[a-z][a-z0-9_-]{1,127}$.",
+                        )
+                    )
+                    continue
+                if has_segment_catalog:
+                    seg = declared_segments.get(seg_key)
+                    if seg is None:
+                        findings.append(
+                            Finding(
+                                rule_id="undeclared-segment",
+                                severity="error",
+                                message=f"{flag_key}: references undeclared segment {seg_key!r}",
+                                flag_key=flag_key,
+                                path=ref_path,
+                                line=ref_line,
+                                remediation=f"Declare segment {seg_key!r} in the Toggle segment catalog.",
+                            )
+                        )
+                    elif seg.status in ("archived", "removed"):
+                        findings.append(
+                            Finding(
+                                rule_id="archived-segment",
+                                severity="error",
+                                message=f"{flag_key}: references {seg.status} segment {seg_key!r}",
+                                flag_key=flag_key,
+                                path=ref_path,
+                                line=ref_line,
+                                remediation=f"Remove reference to {seg.status} segment {seg_key!r} from flag '{flag_key}'.",
+                            )
+                        )
+                if allowed_segments and seg_key not in allowed_segments:
+                    findings.append(
+                        Finding(
+                            rule_id="segment-not-allowed",
+                            severity="error",
+                            message=(
+                                f"{flag_key}: references segment {seg_key!r} which is not listed "
+                                f"in this repo's {config_path} segments allow-list {sorted(allowed_segments)}"
+                            ),
+                            flag_key=flag_key,
+                            path=ref_path,
+                            line=ref_line,
+                            remediation=f"Add {seg_key!r} to {config_path} `segments:` or decouple '{flag_key}' from it.",
                         )
                     )
 

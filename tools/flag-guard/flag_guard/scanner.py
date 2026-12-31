@@ -10,7 +10,7 @@ import re
 from typing import Any
 import yaml
 
-from .models import CodeReference, ScanSummary, UnscannableCall
+from .models import CodeReference, ReservedContextViolation, ScanSummary, UnscannableCall
 
 CODE_EXTS = (".go", ".py", ".ts", ".tsx", ".js", ".jsx")
 YAML_EXTS = (".yaml", ".yml")
@@ -94,6 +94,232 @@ YAML_FLAG_CONTAINER_KEYS = {
 HELM_FLAG_RE = re.compile(
     r"""(?:featureFlags|feature_flags|toggle\.flags)\s*[:.]\s*["']?([A-Za-z][A-Za-z0-9_-]{1,120})["']?"""
 )
+
+# ADR-0030 reserved evaluation context keys that application code must never set.
+RESERVED_KEY_MAP_RE = re.compile(
+    r"""(?i)(['"`])(toggle(?:\.[A-Za-z0-9_.-]+)?|gofeatureflag\.currentdatetime)\1\s*:"""
+)
+RESERVED_KEY_SUBSCRIPT_RE = re.compile(
+    r"""(?i)\[\s*(['"`])(toggle(?:\.[A-Za-z0-9_.-]+)?|gofeatureflag\.currentdatetime)\1\s*\]\s*="""
+)
+RESERVED_KEY_ADDCUSTOM_RE = re.compile(
+    r"""(?i)\.\s*AddCustom\s*\(\s*(['"`])(toggle(?:\.[A-Za-z0-9_.-]+)?|gofeatureflag\.currentdatetime|gofeatureflag)\1\s*,"""
+)
+RESERVED_KEY_DOT_ASSIGN_RE = re.compile(
+    r"""(?i)\.\s*(toggle\s*\.\s*(?:seg(?:\s*\.\s*[A-Za-z0-9_-]+)?|st|epoch)|gofeatureflag\s*\.\s*currentdatetime)\s*=(?!=)"""
+)
+RESERVED_KEY_PY_KWARG_RE = re.compile(
+    r"""(?i)\b(?:dict|EvaluationContext)\s*\(\s*(?:[^)]*,\s*)?(?:(toggle)\s*=(?!=)|(gofeatureflag)\s*=\s*dict\s*\([^)]*\bcurrentDateTime\s*=(?!=))"""
+)
+RESERVED_KEY_UNQUOTED_OBJ_RE = re.compile(
+    r"""(?i)\b(toggle)\s*:\s*\{\s*['"`]?(?:seg|st|epoch)['"`]?\s*:|\b(gofeatureflag)\s*:\s*\{\s*['"`]?currentDateTime['"`]?\s*:"""
+)
+RESERVED_KEY_BLOCK_OPEN_RE = re.compile(
+    r"""(?i)(?:(?:['"`](toggle)['"`]|\b(toggle)\b)\s*(?::|=(?!=))\s*(?:map\[[^\]]+\](?:interface\s*\{\}|\*?[\w.]+)\s*)?\{|(?:['"`](gofeatureflag)['"`]|\b(gofeatureflag)\b)\s*(?::|=(?!=))\s*(?:map\[[^\]]+\](?:interface\s*\{\}|\*?[\w.]+)\s*)?\{|\b(GoffContextSpecifics)\s*\{)"""
+)
+RESERVED_KEY_TOGGLE_FIELD_RE = re.compile(r"""(?i)(?:['"`](seg|st|epoch)['"`]|\b(seg|st|epoch)\b)\s*:""")
+RESERVED_KEY_GOFF_FIELD_RE = re.compile(r"""(?i)(?:['"`](currentDateTime)['"`]|\b(currentDateTime)\b)\s*:""")
+RESERVED_KEY_IGNORE_MARKER = "flag-guard:ignore-reserved-context"
+
+
+def _find_matching_brace(text: str, open_brace_idx: int) -> int:
+    """Return index of matching `}` for `{` at `open_brace_idx`, ignoring string literals."""
+    depth = 0
+    in_quote: str | None = None
+    escaped = False
+    n = len(text)
+    for idx in range(open_brace_idx, n):
+        ch = text[idx]
+        if in_quote is not None:
+            if escaped:
+                escaped = False
+                continue
+            if ch == "\\" and in_quote != "`":
+                escaped = True
+                continue
+            if ch == in_quote:
+                in_quote = None
+            continue
+        if ch in ("'", '"', "`"):
+            in_quote = ch
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return idx
+    return n - 1
+
+
+def _top_level_spans_in_block(text: str, block_start: int, block_end: int) -> list[tuple[int, int]]:
+    """Return character ranges at brace depth 1 inside `{ ... }` so nested maps don't obscure fields."""
+    spans: list[tuple[int, int]] = []
+    depth = 1
+    seg_start = block_start + 1
+    in_quote: str | None = None
+    escaped = False
+    for idx in range(block_start + 1, block_end):
+        ch = text[idx]
+        if in_quote is not None:
+            if escaped:
+                escaped = False
+                continue
+            if ch == "\\" and in_quote != "`":
+                escaped = True
+                continue
+            if ch == in_quote:
+                in_quote = None
+            continue
+        if ch in ("'", '"', "`"):
+            in_quote = ch
+        elif ch == "{":
+            if depth == 1 and idx > seg_start:
+                spans.append((seg_start, idx))
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 1:
+                seg_start = idx + 1
+    if depth == 1 and block_end > seg_start:
+        spans.append((seg_start, block_end))
+    return spans
+
+
+def _strip_python_comment(line: str) -> str:
+    """Strip `# ...` comments in Python without truncating `#` inside string literals."""
+    in_single = False
+    in_double = False
+    escaped = False
+    for idx, ch in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and (in_single or in_double):
+            escaped = True
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+        elif ch == "#" and not in_single and not in_double:
+            return line[:idx]
+    return line
+
+
+def scan_reserved_context_keys(
+    text: str,
+    path: str,
+    language: str,
+) -> list[ReservedContextViolation]:
+    """Detect application code attempting to set ADR-0030 reserved evaluation context keys.
+
+    Flags caller-supplied `toggle`, `toggle.*`, and `gofeatureflag.currentDateTime`
+    assignments in Go, TypeScript/JavaScript, and Python code (both single-line and
+    multi-line object/map/struct literals, Go AddCustom calls, and JS/TS dot-assignments).
+    """
+    if language not in ("go", "python", "typescript"):
+        return []
+
+    raw_lines = text.splitlines()
+    stripped_lines: list[str] = []
+    ignored_lines: set[int] = set()
+    for line_no, raw_line in enumerate(raw_lines, 1):
+        if RESERVED_KEY_IGNORE_MARKER in raw_line:
+            ignored_lines.add(line_no)
+            stripped_lines.append("")
+            continue
+        if language == "python":
+            stripped_lines.append(_strip_python_comment(raw_line))
+        else:
+            stripped_lines.append(_strip_comments_go_ts(raw_line))
+
+    violations: list[ReservedContextViolation] = []
+    seen_line_key: set[tuple[int, str]] = set()
+
+    def _record(
+        line_no: int,
+        key: str,
+        expr: str,
+        *,
+        block_start_line: int | None = None,
+    ) -> None:
+        if line_no in ignored_lines:
+            return
+        low = key.lower()
+        if (line_no, low) in seen_line_key:
+            return
+        seen_line_key.add((line_no, low))
+        violations.append(
+            ReservedContextViolation(
+                path=path,
+                line=line_no,
+                language=language,
+                key=key,
+                expression=expr.strip(),
+                block_start_line=block_start_line,
+            )
+        )
+
+    for line_no, line in enumerate(stripped_lines, 1):
+        if not line.strip():
+            continue
+        for rx in (RESERVED_KEY_MAP_RE, RESERVED_KEY_SUBSCRIPT_RE, RESERVED_KEY_ADDCUSTOM_RE):
+            for m in rx.finditer(line):
+                _record(line_no, m.group(2), line)
+        if language == "typescript":
+            for m in RESERVED_KEY_DOT_ASSIGN_RE.finditer(line):
+                _record(line_no, re.sub(r"\s+", "", m.group(1)), line)
+        if language == "python":
+            for m in RESERVED_KEY_PY_KWARG_RE.finditer(line):
+                key = "gofeatureflag.currentDateTime" if m.group(2) else (m.group(1) or "toggle")
+                _record(line_no, key, line)
+        for m in RESERVED_KEY_UNQUOTED_OBJ_RE.finditer(line):
+            key = m.group(1) or m.group(2) or "toggle"
+            _record(line_no, key, line)
+
+    # Brace-balanced nested object/map/struct literal detection across comment-stripped lines.
+    # Handles arbitrary nested braces/maps and records violations on the exact nested field line.
+    joined = "\n".join(stripped_lines)
+    for m in RESERVED_KEY_BLOCK_OPEN_RE.finditer(joined):
+        open_brace = m.end() - 1
+        close_brace = _find_matching_brace(joined, open_brace)
+        start_line = joined.count("\n", 0, m.start()) + 1
+        if start_line in ignored_lines:
+            continue
+        is_toggle = bool(m.group(1) or m.group(2))
+        field_rx = RESERVED_KEY_TOGGLE_FIELD_RE if is_toggle else RESERVED_KEY_GOFF_FIELD_RE
+        for span_start, span_end in _top_level_spans_in_block(joined, open_brace, close_brace):
+            segment = joined[span_start:span_end]
+            for fm in field_rx.finditer(segment):
+                abs_pos = span_start + fm.start()
+                field_line = joined.count("\n", 0, abs_pos) + 1
+                if field_line in ignored_lines:
+                    continue
+                if is_toggle:
+                    sub = (fm.group(1) or fm.group(2) or "").lower()
+                    key = f"toggle.{sub}" if sub else "toggle"
+                else:
+                    key = "gofeatureflag.currentDateTime"
+                # Avoid duplicating an identical root-key violation already recorded on the same line.
+                if any(
+                    ln == field_line
+                    and (
+                        k == key.lower()
+                        or (is_toggle and (k == "toggle" or k.startswith("toggle.")))
+                        or (not is_toggle and k.startswith("gofeatureflag"))
+                    )
+                    for ln, k in seen_line_key
+                ):
+                    continue
+                expr = (
+                    stripped_lines[field_line - 1]
+                    if field_line - 1 < len(stripped_lines)
+                    else fm.group(0)
+                )
+                _record(field_line, key, expr, block_start_line=start_line)
+
+    violations.sort(key=lambda v: (v.line, v.key.lower()))
+    return violations
 
 
 def is_test_file(path: str) -> bool:
@@ -707,6 +933,12 @@ def scan_repository(
             for ref in refs:
                 summary.references.setdefault(ref.key, []).append(ref)
             summary.unscannable_calls.extend(unscannable)
+            if lang in ("go", "python", "typescript"):
+                with open(full_path, "r", encoding="utf-8", errors="ignore") as fh:
+                    text = fh.read()
+                summary.reserved_context_violations.extend(
+                    scan_reserved_context_keys(text, full_path, lang)
+                )
 
     return summary
 

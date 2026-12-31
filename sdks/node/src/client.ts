@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { MeterProvider } from "@opentelemetry/api";
 import {
   LocalRuleEvaluator,
@@ -5,6 +6,7 @@ import {
   type GOFFFlagDocument,
 } from "./evaluator.js";
 import { ToggleNodeMetrics } from "./otel.js";
+import { sanitizeEvaluationContext } from "./sanitize.js";
 import {
   assertNever,
   getActiveScope,
@@ -15,6 +17,10 @@ import {
   type Scope,
   type ToggleProviderState,
 } from "./scopes.js";
+import {
+  SegmentReplica,
+  type BigSegmentsStatus,
+} from "./segments.js";
 import { VERSION, userAgent } from "./version.js";
 import {
   DEFAULT_WATCHER_FLUSH_INTERVAL_MS,
@@ -42,6 +48,11 @@ export interface ToggleNodeClientOptions {
   readonly watcherFlushIntervalMs?: number;
   readonly watcherEnabled?: boolean;
   readonly offline?: boolean;
+  readonly segmentsEndpoint?: string;
+  readonly segmentsCacheDir?: string;
+  readonly segmentsPollIntervalMs?: number;
+  readonly segmentsSseEnabled?: boolean;
+  readonly segmentReplica?: SegmentReplica;
 }
 
 function isDisabled(v: string | undefined): boolean {
@@ -88,6 +99,7 @@ export class ToggleNodeClient {
 
   private stateValue: ToggleProviderState = "off";
   private localEvaluator: LocalRuleEvaluator | null = null;
+  private segmentReplica: SegmentReplica | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private destroyed = false;
 
@@ -152,6 +164,31 @@ export class ToggleNodeClient {
       offline: this.offline || killOff || watcherDisabled || isDisabled(this.endpoint) || isDisabled(this.apiKey),
     });
 
+    if (options.segmentReplica) {
+      this.segmentReplica = options.segmentReplica;
+    } else if (!killOff && !this.offline) {
+      const segEndpoint = (
+        options.segmentsEndpoint !== undefined
+          ? options.segmentsEndpoint
+          : resolveEnvFirst("TOGGLE_SEGMENTS_URL")
+      )
+        .trim()
+        .replace(/\/+$/, "");
+      if (segEndpoint && segEndpoint.toLowerCase() !== "disabled") {
+        this.segmentReplica = new SegmentReplica({
+          endpoint: segEndpoint,
+          apiKey: this.apiKey,
+          service: this.service,
+          cacheDir: options.segmentsCacheDir ?? resolveEnvFirst("TOGGLE_SEGMENTS_CACHE_DIR"),
+          pollIntervalMs: options.segmentsPollIntervalMs,
+          enableSse: options.segmentsSseEnabled,
+          fetchImpl: this.fetchImpl,
+          metrics: this.metrics,
+          onWarn: this.onWarn,
+        });
+      }
+    }
+
     if (killOff) {
       this.setState("off");
       return;
@@ -162,6 +199,7 @@ export class ToggleNodeClient {
         initialFlags: options.staticFlags,
         metrics: this.metrics,
         watcher: this.watcher,
+        segmentReplica: this.segmentReplica,
       });
       this.setState("on");
       return;
@@ -188,6 +226,7 @@ export class ToggleNodeClient {
         fetchImpl: this.fetchImpl,
         metrics: this.metrics,
         watcher: this.watcher,
+        segmentReplica: this.segmentReplica,
       });
     }
   }
@@ -198,6 +237,13 @@ export class ToggleNodeClient {
     }
     if (isDisabled(this.endpoint) || isDisabled(this.apiKey)) {
       return;
+    }
+
+    if (this.segmentReplica && this.mode === "local") {
+      await this.segmentReplica.start(this.bootstrapTimeoutMs);
+      if (this.destroyed) {
+        return;
+      }
     }
 
     switch (this.mode) {
@@ -252,6 +298,17 @@ export class ToggleNodeClient {
     return this.stateValue === "on";
   }
 
+  public getSegmentReplica(): SegmentReplica | null {
+    return this.segmentReplica;
+  }
+
+  public getBigSegmentsStatus(): BigSegmentsStatus {
+    if (!this.segmentReplica) {
+      return "NOT_CONFIGURED";
+    }
+    return this.segmentReplica.getStatus().bigSegmentsStatus;
+  }
+
   public markMisconfigured(): void {
     this.setState("misconfigured");
   }
@@ -262,6 +319,7 @@ export class ToggleNodeClient {
         initialFlags: doc,
         metrics: this.metrics,
         watcher: this.watcher,
+        segmentReplica: this.segmentReplica,
       });
     } else {
       this.localEvaluator.setFlags(doc);
@@ -336,6 +394,14 @@ export class ToggleNodeClient {
     return this.evaluate(flagKey, defaultValue, scope, "object");
   }
 
+  public async getObjectValue<T extends Record<string, unknown> | unknown[]>(
+    flagKey: string,
+    defaultValue: T,
+    scope?: Scope | EvaluationContext,
+  ): Promise<T> {
+    return (await this.getObjectDetails(flagKey, defaultValue, scope)).value;
+  }
+
   public shutdown(): void {
     this.destroyed = true;
     this.watcher.stop();
@@ -348,6 +414,7 @@ export class ToggleNodeClient {
       clearTimeout(this.retryTimer);
       this.retryTimer = null;
     }
+    this.segmentReplica?.stop();
     this.localEvaluator?.shutdown();
   }
 
@@ -383,7 +450,7 @@ export class ToggleNodeClient {
             version: "",
           };
         }
-        return this.localEvaluator.evaluate(flagKey, defaultValue, evalCtx, expectedKind);
+        return this.localEvaluator.evaluateAsync(flagKey, defaultValue, evalCtx, expectedKind);
       case "ofrep":
         return this.evaluateOFREP(flagKey, defaultValue, evalCtx, expectedKind);
       default:
@@ -432,9 +499,14 @@ export class ToggleNodeClient {
     expectedKind: "boolean" | "string" | "number" | "object",
   ): Promise<EvaluationDetails<T>> {
     const startNs = process.hrtime.bigint();
+    const { clean, stripped } = sanitizeEvaluationContext(ctx);
+    if (stripped > 0) {
+      this.metrics.recordSpoofStripped(stripped, "sdk");
+    }
+
     let details: EvaluationDetails<T>;
 
-    if (!ctx.targetingKey || !ctx.targetingKey.trim()) {
+    if (!clean.targetingKey || !clean.targetingKey.trim()) {
       details = {
         flagKey,
         value: defaultValue,
@@ -451,7 +523,7 @@ export class ToggleNodeClient {
           {
             method: "POST",
             headers: this.ofrepHeaders(expectedKind),
-            body: JSON.stringify({ context: ctx }),
+            body: JSON.stringify({ context: clean }),
           },
         );
         const parsed = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
@@ -476,6 +548,14 @@ export class ToggleNodeClient {
             (expectedKind === "number" && typeof val === "number") ||
             (expectedKind === "object" && typeof val === "object" && val !== null);
           const meta = (parsed["metadata"] as Record<string, unknown> | undefined) ?? {};
+          const rawBigSeg = meta["toggle.bigSegmentsStatus"];
+          const bigSegmentsStatus: BigSegmentsStatus | undefined =
+            rawBigSeg === "HEALTHY" ||
+            rawBigSeg === "BIG_SEGMENT_STALE" ||
+            rawBigSeg === "STORE_ERROR" ||
+            rawBigSeg === "NOT_CONFIGURED"
+              ? rawBigSeg
+              : undefined;
           if (!ok) {
             details = {
               flagKey,
@@ -485,6 +565,8 @@ export class ToggleNodeClient {
               errorCode: "TYPE_MISMATCH",
               errorMessage: `OFREP returned unexpected type for "${flagKey}"`,
               version: typeof meta["version"] === "string" ? meta["version"] : "",
+              bigSegmentsStatus,
+              metadata: Object.keys(meta).length > 0 ? meta : undefined,
             };
           } else {
             details = {
@@ -495,6 +577,8 @@ export class ToggleNodeClient {
               errorCode: "",
               errorMessage: "",
               version: typeof meta["version"] === "string" ? meta["version"] : "",
+              bigSegmentsStatus,
+              metadata: Object.keys(meta).length > 0 ? meta : undefined,
             };
           }
         }

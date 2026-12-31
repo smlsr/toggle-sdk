@@ -1,6 +1,9 @@
 import { ToggleWebMetrics } from "./otel.js";
+import { sanitizeEvaluationContext } from "./sanitize.js";
 import {
   assertNever,
+  parseBigSegmentsStatus,
+  type BigSegmentsStatus,
   type EvaluationReason,
   type EvaluationResult,
   type EventSourceLike,
@@ -30,14 +33,70 @@ declare global {
 
 type Listener = () => void;
 
+const FLAG_ENTRY_KEYS = new Set([
+  "value",
+  "variant",
+  "reason",
+  "version",
+  "flagMetadata",
+  "metadata",
+  "errorCode",
+  "errorMessage",
+]);
+
 function isFlagEntry(raw: FlagValue | FlagEntry): raw is FlagEntry {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return false;
+  }
+  const rec = raw as Record<string, unknown>;
+  if (!("value" in rec) || typeof rec["value"] === "undefined") {
+    return false;
+  }
+  const keys = Object.keys(rec);
+  if (keys.length < 2 || !keys.every((k) => FLAG_ENTRY_KEYS.has(k))) {
+    return false;
+  }
   return (
-    typeof raw === "object" &&
-    raw !== null &&
-    !Array.isArray(raw) &&
-    "value" in raw &&
-    typeof (raw as { value?: unknown }).value !== "undefined"
+    typeof rec["variant"] === "string" ||
+    typeof rec["reason"] === "string" ||
+    typeof rec["version"] === "string" ||
+    typeof rec["errorCode"] === "string" ||
+    typeof rec["errorMessage"] === "string" ||
+    (typeof rec["flagMetadata"] === "object" && rec["flagMetadata"] !== null) ||
+    (typeof rec["metadata"] === "object" && rec["metadata"] !== null)
   );
+}
+
+function bigSegmentsSeverity(status: BigSegmentsStatus | undefined): number {
+  switch (status) {
+    case "STORE_ERROR":
+      return 4;
+    case "BIG_SEGMENT_STALE":
+      return 3;
+    case "HEALTHY":
+      return 2;
+    case "NOT_CONFIGURED":
+      return 1;
+    case undefined:
+      return 0;
+    default: {
+      const _exhaustive: never = status;
+      return _exhaustive;
+    }
+  }
+}
+
+function mergeBigSegmentsStatus(
+  cur: BigSegmentsStatus | undefined,
+  next: BigSegmentsStatus | undefined,
+): BigSegmentsStatus | undefined {
+  if (!next) {
+    return cur;
+  }
+  if (!cur) {
+    return next;
+  }
+  return bigSegmentsSeverity(next) > bigSegmentsSeverity(cur) ? next : cur;
 }
 
 function normalizeFlags(raw: Record<string, FlagValue | FlagEntry>): Record<string, FlagEntry> {
@@ -99,6 +158,7 @@ export class ToggleWebClient {
 
   private flags: Record<string, FlagEntry> = {};
   private state: ToggleProviderState = "off";
+  private bigSegmentsStatus: BigSegmentsStatus = "NOT_CONFIGURED";
   private etag: string = "";
   private lastToken: string | null = null;
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
@@ -183,6 +243,10 @@ export class ToggleWebClient {
       if (bootstrap.pollAfterSeconds && bootstrap.pollAfterSeconds > 0) {
         this.pollAfterSeconds = bootstrap.pollAfterSeconds;
       }
+      const parsedStatus = parseBigSegmentsStatus(bootstrap.bigSegmentsStatus);
+      if (parsedStatus) {
+        this.bigSegmentsStatus = parsedStatus;
+      }
       this.setState(bootstrap.enabled ? "on" : "off");
     } else if (this.isEndpointDisabled()) {
       this.setState("off");
@@ -191,6 +255,10 @@ export class ToggleWebClient {
 
   public getState(): ToggleProviderState {
     return this.state;
+  }
+
+  public getBigSegmentsStatus(): BigSegmentsStatus {
+    return this.bigSegmentsStatus;
   }
 
   public getRevision(): number {
@@ -360,19 +428,25 @@ export class ToggleWebClient {
             signal: controller?.signal,
           });
           break;
-        case "ofrep":
+        case "ofrep": {
           headers["Content-Type"] = "application/json";
           headers["X-Toggle-SDK"] = `toggle-web/${VERSION}`;
           if (this.serviceName) {
             headers["X-Toggle-Service"] = this.serviceName;
           }
+          const rawCtx = this.getContext ? this.getContext() : {};
+          const { clean, stripped } = sanitizeEvaluationContext(rawCtx);
+          if (stripped > 0) {
+            this.metrics.recordSpoofStripped(stripped, "sdk");
+          }
           response = await this.fetchImpl(this.endpoint, {
             method: "POST",
             headers,
-            body: JSON.stringify({ context: this.getContext ? this.getContext() : {} }),
+            body: JSON.stringify({ context: clean }),
             signal: controller?.signal,
           });
           break;
+        }
         default:
           assertNever(this.mode);
       }
@@ -420,6 +494,15 @@ export class ToggleWebClient {
     }
   }
 
+  private attachBigSegmentsStatus<T extends FlagValue>(
+    res: EvaluationResult<T>,
+  ): EvaluationResult<T> {
+    if (this.bigSegmentsStatus === "NOT_CONFIGURED") {
+      return res;
+    }
+    return { ...res, bigSegmentsStatus: this.bigSegmentsStatus };
+  }
+
   public evaluateBoolean(flagKey: string, defaultValue: boolean): EvaluationResult<boolean> {
     const start = performance.now();
     const entry = this.flags[flagKey];
@@ -454,6 +537,7 @@ export class ToggleWebClient {
       };
     }
 
+    result = this.attachBigSegmentsStatus(result);
     this.recordMetric(result, "boolean", (performance.now() - start) * 1000);
     return result;
   }
@@ -492,6 +576,7 @@ export class ToggleWebClient {
       };
     }
 
+    result = this.attachBigSegmentsStatus(result);
     this.recordMetric(result, "string", (performance.now() - start) * 1000);
     return result;
   }
@@ -530,6 +615,7 @@ export class ToggleWebClient {
       };
     }
 
+    result = this.attachBigSegmentsStatus(result);
     this.recordMetric(result, "number", (performance.now() - start) * 1000);
     return result;
   }
@@ -571,6 +657,7 @@ export class ToggleWebClient {
       };
     }
 
+    result = this.attachBigSegmentsStatus(result);
     this.recordMetric(result, "object", (performance.now() - start) * 1000);
     return result;
   }
@@ -581,10 +668,12 @@ export class ToggleWebClient {
     if (snapshot.etag) {
       this.etag = snapshot.etag;
     }
+    const parsedStatus = parseBigSegmentsStatus(snapshot.bigSegmentsStatus);
+    this.bigSegmentsStatus = parsedStatus ?? "NOT_CONFIGURED";
     this.setState(snapshot.enabled ? "on" : "off");
   }
 
-  private applyResponsePayload(raw: unknown, etag: string): void {
+  private applyResponsePayload(raw: unknown, etag: string, replaceEtag = false): void {
     if (typeof raw !== "object" || raw === null) {
       this.setState("degraded");
       return;
@@ -595,11 +684,14 @@ export class ToggleWebClient {
     // Handle OFREP bulk format: { flags: [{ key, value, variant, reason, metadata }] }
     if (Array.isArray(obj["flags"])) {
       const next: Record<string, FlagEntry> = {};
+      let detectedBigSeg: BigSegmentsStatus | undefined;
       for (const item of obj["flags"]) {
         if (typeof item === "object" && item !== null && "key" in item && "value" in item) {
           const rec = item as Record<string, unknown>;
           const key = String(rec["key"]);
           const meta = (rec["metadata"] as Record<string, unknown> | undefined) ?? {};
+          const itemBigSeg = parseBigSegmentsStatus(meta["toggle.bigSegmentsStatus"]);
+          detectedBigSeg = mergeBigSegmentsStatus(detectedBigSeg, itemBigSeg);
           next[key] = {
             value: rec["value"] as FlagValue,
             variant: typeof rec["variant"] === "string" ? rec["variant"] : undefined,
@@ -610,23 +702,26 @@ export class ToggleWebClient {
       }
       this.flags = next;
       this.hasLoadedSnapshot = true;
-      if (etag) {
+      this.bigSegmentsStatus = detectedBigSeg ?? "NOT_CONFIGURED";
+      if (replaceEtag || etag) {
         this.etag = etag;
       }
       this.setState("on");
       return;
     }
 
-    // Standard Toggle browser snapshot format: { enabled, flags, pollAfterSeconds }
+    // Standard Toggle browser snapshot format: { enabled, flags, pollAfterSeconds, bigSegmentsStatus? }
     const enabled = typeof obj["enabled"] === "boolean" ? obj["enabled"] : true;
     const rawFlags = (obj["flags"] as Record<string, FlagValue | FlagEntry> | undefined) ?? {};
     const pollSec = obj["pollAfterSeconds"];
     if (typeof pollSec === "number" && pollSec > 0) {
       this.pollAfterSeconds = pollSec;
     }
+    const parsedBigSeg = parseBigSegmentsStatus(obj["bigSegmentsStatus"]);
+    this.bigSegmentsStatus = parsedBigSeg ?? "NOT_CONFIGURED";
     this.flags = normalizeFlags(rawFlags);
     this.hasLoadedSnapshot = true;
-    if (etag) {
+    if (replaceEtag || etag) {
       this.etag = etag;
     }
 
@@ -661,7 +756,8 @@ export class ToggleWebClient {
       try {
         const parsed = JSON.parse(event.data) as Record<string, unknown>;
         if ("flags" in parsed) {
-          this.applyResponsePayload(parsed, "");
+          const sseEtag = typeof parsed["etag"] === "string" ? parsed["etag"] : "";
+          this.applyResponsePayload(parsed, sseEtag, true);
           return;
         }
       } catch {

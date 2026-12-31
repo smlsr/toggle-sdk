@@ -1,14 +1,32 @@
+// SPDX-License-Identifier: MIT
 import { createHash } from "node:crypto";
 import type { ToggleNodeClient } from "./client.js";
-import { bindScope, getActiveClaims, type Scope, type VerifiedClaims } from "./scopes.js";
+import {
+  bindScope,
+  getActiveClaims,
+  type EvaluationContext,
+  type FlagValue,
+  type Scope,
+  type VerifiedClaims,
+} from "./scopes.js";
+import type { BigSegmentsStatus } from "./segments.js";
 import { VERSION, VERSION_HEADER } from "./version.js";
 
 export type BooleanAllowList = Readonly<Record<string, boolean>>;
+export type TypedAllowList = Readonly<Record<string, FlagValue>>;
 
 export interface SnapshotPayload {
   readonly enabled: boolean;
   readonly flags: Record<string, boolean>;
   readonly pollAfterSeconds: number;
+  readonly bigSegmentsStatus?: BigSegmentsStatus;
+}
+
+export interface TypedSnapshotPayload {
+  readonly enabled: boolean;
+  readonly flags: Record<string, FlagValue>;
+  readonly pollAfterSeconds: number;
+  readonly bigSegmentsStatus?: BigSegmentsStatus;
 }
 
 export interface BootstrapSnapshot extends SnapshotPayload {
@@ -81,16 +99,22 @@ class SubjectRateLimiter {
   }
 }
 
-function canonicalEtag(payload: SnapshotPayload): { json: string; etag: string } {
-  const sortedFlags: Record<string, boolean> = {};
+function canonicalEtag<T extends SnapshotPayload | TypedSnapshotPayload>(
+  payload: T,
+): { json: string; etag: string } {
+  const sortedFlags: Record<string, unknown> = {};
   for (const key of Object.keys(payload.flags).sort()) {
-    sortedFlags[key] = payload.flags[key]!;
+    sortedFlags[key] = payload.flags[key];
   }
-  const canonical = JSON.stringify({
+  const obj: Record<string, unknown> = {
     enabled: payload.enabled,
     flags: sortedFlags,
     pollAfterSeconds: payload.pollAfterSeconds,
-  });
+  };
+  if (payload.bigSegmentsStatus !== undefined) {
+    obj["bigSegmentsStatus"] = payload.bigSegmentsStatus;
+  }
+  const canonical = JSON.stringify(obj);
   const digest = createHash("sha256").update(canonical, "utf8").digest("hex").slice(0, 32);
   return { json: canonical, etag: `"${digest}"` };
 }
@@ -105,25 +129,116 @@ function etagMatches(headerValue: string | undefined | null, etag: string): bool
     .some((candidate) => candidate === "*" || candidate === etag || candidate.replace(/^W\//, "") === etag);
 }
 
+function bigSegmentsStatusRank(status: BigSegmentsStatus | undefined): number {
+  switch (status) {
+    case "STORE_ERROR":
+      return 4;
+    case "BIG_SEGMENT_STALE":
+      return 3;
+    case "HEALTHY":
+      return 2;
+    case "NOT_CONFIGURED":
+      return 1;
+    default:
+      return 0;
+  }
+}
+
+function mergeBigSegmentsStatus(
+  cur: BigSegmentsStatus | undefined,
+  next: BigSegmentsStatus | undefined,
+): BigSegmentsStatus | undefined {
+  if (bigSegmentsStatusRank(next) > bigSegmentsStatusRank(cur)) {
+    return next;
+  }
+  return cur ?? next;
+}
+
 async function evaluateSnapshot(
   client: ToggleNodeClient,
-  scope: Scope,
+  scope: Scope | EvaluationContext,
   allowList: BooleanAllowList,
   pollAfterSeconds: number,
 ): Promise<{ payload: SnapshotPayload; json: string; etag: string }> {
   const enabled = client.enabled();
   const flags: Record<string, boolean> = {};
+  let bigSegmentsStatus: BigSegmentsStatus | undefined;
   for (const key of Object.keys(allowList).sort()) {
     const defVal = Boolean(allowList[key]);
-    flags[key] = enabled ? await client.getBooleanValue(key, defVal, scope) : defVal;
+    if (enabled) {
+      const details = await client.getBooleanDetails(key, defVal, scope);
+      flags[key] = details.value;
+      bigSegmentsStatus = mergeBigSegmentsStatus(bigSegmentsStatus, details.bigSegmentsStatus);
+    } else {
+      flags[key] = defVal;
+    }
   }
-  const payload: SnapshotPayload = {
-    enabled,
-    flags,
-    pollAfterSeconds,
-  };
+  const payload: SnapshotPayload =
+    bigSegmentsStatus !== undefined
+      ? { enabled, flags, pollAfterSeconds, bigSegmentsStatus }
+      : { enabled, flags, pollAfterSeconds };
   const { json, etag } = canonicalEtag(payload);
   return { payload, json, etag };
+}
+
+/**
+ * Evaluates a multi-type BFF `/v1/flags` snapshot (`ADR-0013`) supporting boolean,
+ * string, number, and structured JSON object flags along with `bigSegmentsStatus`.
+ * Safe to serialize directly to `@ttec/toggle-web` (zero cohort/pepper leakage).
+ */
+export async function evaluateBFFSnapshot(
+  client: ToggleNodeClient,
+  scope: Scope | EvaluationContext,
+  allowList: TypedAllowList,
+  options?: { pollAfterSeconds?: number },
+): Promise<{ payload: TypedSnapshotPayload; json: string; etag: string; headers: Record<string, string> }> {
+  const pollAfterSeconds = options?.pollAfterSeconds ?? 30;
+  const enabled = client.enabled();
+  const flags: Record<string, FlagValue> = {};
+  let bigSegmentsStatus: BigSegmentsStatus | undefined;
+
+  for (const key of Object.keys(allowList).sort()) {
+    const defVal = allowList[key]!;
+    if (!enabled) {
+      flags[key] = defVal;
+      continue;
+    }
+    if (typeof defVal === "boolean") {
+      const res = await client.getBooleanDetails(key, defVal, scope);
+      flags[key] = res.value;
+      bigSegmentsStatus = mergeBigSegmentsStatus(bigSegmentsStatus, res.bigSegmentsStatus);
+    } else if (typeof defVal === "string") {
+      const res = await client.getStringDetails(key, defVal, scope);
+      flags[key] = res.value;
+      bigSegmentsStatus = mergeBigSegmentsStatus(bigSegmentsStatus, res.bigSegmentsStatus);
+    } else if (typeof defVal === "number") {
+      const res = await client.getNumberDetails(key, defVal, scope);
+      flags[key] = res.value;
+      bigSegmentsStatus = mergeBigSegmentsStatus(bigSegmentsStatus, res.bigSegmentsStatus);
+    } else {
+      const res = await client.getObjectDetails(key, defVal, scope);
+      flags[key] = res.value;
+      bigSegmentsStatus = mergeBigSegmentsStatus(bigSegmentsStatus, res.bigSegmentsStatus);
+    }
+  }
+
+  const payload: TypedSnapshotPayload =
+    bigSegmentsStatus !== undefined
+      ? { enabled, flags, pollAfterSeconds, bigSegmentsStatus }
+      : { enabled, flags, pollAfterSeconds };
+  const { json, etag } = canonicalEtag(payload);
+  return {
+    payload,
+    json,
+    etag,
+    headers: {
+      [VERSION_HEADER]: VERSION,
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "private, no-cache",
+      Vary: "Authorization",
+      ETag: etag,
+    },
+  };
 }
 
 /**

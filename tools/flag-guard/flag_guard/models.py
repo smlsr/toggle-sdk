@@ -32,6 +32,25 @@ class UnscannableCall:
 
 
 @dataclass(frozen=True)
+class ReservedContextViolation:
+    path: str
+    line: int
+    language: str
+    key: str
+    expression: str
+    block_start_line: int | None = None
+
+
+@dataclass(frozen=True)
+class SegmentRecord:
+    key: str
+    tier: str = "standard"
+    slot: str = ""
+    subject_attributes: tuple[str, ...] = ()
+    status: str = "active"
+
+
+@dataclass(frozen=True)
 class FlagLink:
     purpose: str
     provider: str
@@ -65,6 +84,7 @@ class FlagRecord:
     owner: str = ""
     tags: tuple[str, ...] = ()
     links: tuple[FlagLink, ...] = ()
+    segments: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -93,6 +113,7 @@ class Finding:
 class ScanSummary:
     references: dict[str, list[CodeReference]] = field(default_factory=dict)
     unscannable_calls: list[UnscannableCall] = field(default_factory=list)
+    reserved_context_violations: list[ReservedContextViolation] = field(default_factory=list)
     scanned_files: int = 0
     scanned_files_by_language: dict[str, int] = field(default_factory=dict)
     go_mod_files: list[str] = field(default_factory=list)

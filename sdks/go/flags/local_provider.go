@@ -29,6 +29,7 @@ type flagSnapshot struct {
 // atomically swapped cached flag document. No network I/O occurs on the request path.
 type LocalProvider struct {
 	snap         atomic.Pointer[flagSnapshot]
+	segments     atomic.Pointer[SegmentReplica]
 	metrics      *Metrics
 	watcher      *WatcherTelemetry
 	logger       *slog.Logger
@@ -51,6 +52,7 @@ type LocalProviderConfig struct {
 	PollInterval time.Duration
 	Metrics      *Metrics
 	Watcher      *WatcherTelemetry
+	Segments     *SegmentReplica
 	Logger       *slog.Logger
 }
 
@@ -82,7 +84,20 @@ func NewLocalProvider(cfg LocalProviderConfig) *LocalProvider {
 		stopCh:       make(chan struct{}),
 	}
 	p.snap.Store(&flagSnapshot{flags: copied})
+	if cfg.Segments != nil {
+		p.segments.Store(cfg.Segments)
+	}
 	return p
+}
+
+// SetSegmentReplica attaches or replaces the Big Segment replica used during local evaluation.
+func (p *LocalProvider) SetSegmentReplica(replica *SegmentReplica) {
+	p.segments.Store(replica)
+}
+
+// SegmentReplica returns the configured Big Segment replica, if any.
+func (p *LocalProvider) SegmentReplica() *SegmentReplica {
+	return p.segments.Load()
 }
 
 // Metadata returns OpenFeature provider metadata.
@@ -203,23 +218,27 @@ func (p *LocalProvider) StartPolling(ctx context.Context) {
 	}()
 }
 
-// Shutdown stops background polling if running.
+// Shutdown stops background polling and any attached Big Segment replica.
 func (p *LocalProvider) Shutdown() {
 	p.stopOnce.Do(func() {
 		close(p.stopCh)
 	})
 	p.wg.Wait()
+	if seg := p.segments.Load(); seg != nil {
+		seg.Stop()
+	}
 }
 
 // BooleanEvaluation evaluates a boolean flag in-process via GOFF core.
 func (p *LocalProvider) BooleanEvaluation(ctx context.Context, flagKey string, defaultValue bool, flatCtx openfeature.FlattenedContext) openfeature.BoolResolutionDetail {
 	start := time.Now()
-	val, detail := p.evaluate(flagKey, defaultValue, flatCtx, 0)
+	val, detail := p.evaluate(ctx, flagKey, defaultValue, flatCtx, 0, "")
 	b, ok := val.(bool)
 	if !ok {
 		detail = openfeature.ProviderResolutionDetail{
 			ResolutionError: openfeature.NewTypeMismatchResolutionError(fmt.Sprintf("flag %q returned non-boolean %T", flagKey, val)),
 			Reason:          openfeature.ErrorReason,
+			FlagMetadata:    detail.FlagMetadata,
 		}
 		b = defaultValue
 	}
@@ -233,12 +252,13 @@ func (p *LocalProvider) BooleanEvaluation(ctx context.Context, flagKey string, d
 // StringEvaluation evaluates a string flag in-process via GOFF core.
 func (p *LocalProvider) StringEvaluation(ctx context.Context, flagKey string, defaultValue string, flatCtx openfeature.FlattenedContext) openfeature.StringResolutionDetail {
 	start := time.Now()
-	val, detail := p.evaluate(flagKey, defaultValue, flatCtx, 0)
+	val, detail := p.evaluate(ctx, flagKey, defaultValue, flatCtx, 0, "")
 	s, ok := val.(string)
 	if !ok {
 		detail = openfeature.ProviderResolutionDetail{
 			ResolutionError: openfeature.NewTypeMismatchResolutionError(fmt.Sprintf("flag %q returned non-string %T", flagKey, val)),
 			Reason:          openfeature.ErrorReason,
+			FlagMetadata:    detail.FlagMetadata,
 		}
 		s = defaultValue
 	}
@@ -252,12 +272,13 @@ func (p *LocalProvider) StringEvaluation(ctx context.Context, flagKey string, de
 // FloatEvaluation evaluates a float64 flag in-process via GOFF core.
 func (p *LocalProvider) FloatEvaluation(ctx context.Context, flagKey string, defaultValue float64, flatCtx openfeature.FlattenedContext) openfeature.FloatResolutionDetail {
 	start := time.Now()
-	val, detail := p.evaluate(flagKey, defaultValue, flatCtx, 0)
+	val, detail := p.evaluate(ctx, flagKey, defaultValue, flatCtx, 0, "")
 	f, ok := toFloat64(val)
 	if !ok {
 		detail = openfeature.ProviderResolutionDetail{
 			ResolutionError: openfeature.NewTypeMismatchResolutionError(fmt.Sprintf("flag %q returned non-float %T", flagKey, val)),
 			Reason:          openfeature.ErrorReason,
+			FlagMetadata:    detail.FlagMetadata,
 		}
 		f = defaultValue
 	}
@@ -271,12 +292,13 @@ func (p *LocalProvider) FloatEvaluation(ctx context.Context, flagKey string, def
 // IntEvaluation evaluates an int64 flag in-process via GOFF core.
 func (p *LocalProvider) IntEvaluation(ctx context.Context, flagKey string, defaultValue int64, flatCtx openfeature.FlattenedContext) openfeature.IntResolutionDetail {
 	start := time.Now()
-	val, detail := p.evaluate(flagKey, defaultValue, flatCtx, 0)
+	val, detail := p.evaluate(ctx, flagKey, defaultValue, flatCtx, 0, "")
 	n, ok := toInt64(val)
 	if !ok {
 		detail = openfeature.ProviderResolutionDetail{
 			ResolutionError: openfeature.NewTypeMismatchResolutionError(fmt.Sprintf("flag %q returned non-int %T", flagKey, val)),
 			Reason:          openfeature.ErrorReason,
+			FlagMetadata:    detail.FlagMetadata,
 		}
 		n = defaultValue
 	}
@@ -290,7 +312,7 @@ func (p *LocalProvider) IntEvaluation(ctx context.Context, flagKey string, defau
 // ObjectEvaluation evaluates an object/JSON flag in-process via GOFF core.
 func (p *LocalProvider) ObjectEvaluation(ctx context.Context, flagKey string, defaultValue any, flatCtx openfeature.FlattenedContext) openfeature.InterfaceResolutionDetail {
 	start := time.Now()
-	val, detail := p.evaluate(flagKey, defaultValue, flatCtx, 0)
+	val, detail := p.evaluate(ctx, flagKey, defaultValue, flatCtx, 0, "")
 	p.record(ctx, flagKey, "object", detail, time.Since(start))
 	return openfeature.InterfaceResolutionDetail{
 		Value:                    val,
@@ -300,11 +322,25 @@ func (p *LocalProvider) ObjectEvaluation(ctx context.Context, flagKey string, de
 
 const maxPrereqDepth = 8
 
-func (p *LocalProvider) evaluate(flagKey string, defaultValue any, flatCtx openfeature.FlattenedContext, depth int) (any, openfeature.ProviderResolutionDetail) {
+func (p *LocalProvider) evaluate(ctx context.Context, flagKey string, defaultValue any, flatCtx openfeature.FlattenedContext, depth int, bigStatus string) (any, openfeature.ProviderResolutionDetail) {
 	if depth > maxPrereqDepth {
 		return defaultValue, openfeature.ProviderResolutionDetail{
 			ResolutionError: openfeature.NewGeneralResolutionError("prerequisite cycle or max depth exceeded"),
 			Reason:          openfeature.ErrorReason,
+		}
+	}
+
+	evalFlatCtx := flatCtx
+	if depth == 0 {
+		var stripped int
+		evalFlatCtx, stripped = SanitizeEvaluationContext(flatCtx)
+		if stripped > 0 && p.metrics != nil {
+			p.metrics.RecordSpoofStripped(ctx, "sdk", int64(stripped))
+		}
+		if seg := p.segments.Load(); seg != nil {
+			var toggleObj map[string]any
+			toggleObj, bigStatus = seg.Enrich(ctx, evalFlatCtx)
+			evalFlatCtx[reservedToggleNamespace] = toggleObj
 		}
 	}
 
@@ -313,14 +349,16 @@ func (p *LocalProvider) evaluate(flagKey string, defaultValue any, flatCtx openf
 		return defaultValue, openfeature.ProviderResolutionDetail{
 			ResolutionError: openfeature.NewProviderNotReadyResolutionError("flag snapshot not loaded"),
 			Reason:          openfeature.ErrorReason,
+			FlagMetadata:    withBigStatusMeta(nil, bigStatus),
 		}
 	}
 
-	targetingKey, _ := flatCtx[openfeature.TargetingKey].(string)
+	targetingKey, _ := evalFlatCtx[openfeature.TargetingKey].(string)
 	if strings.TrimSpace(targetingKey) == "" {
 		return defaultValue, openfeature.ProviderResolutionDetail{
 			ResolutionError: openfeature.NewTargetingKeyMissingResolutionError("targetingKey is required"),
 			Reason:          openfeature.DefaultReason,
+			FlagMetadata:    withBigStatusMeta(nil, bigStatus),
 		}
 	}
 
@@ -329,16 +367,17 @@ func (p *LocalProvider) evaluate(flagKey string, defaultValue any, flatCtx openf
 		return defaultValue, openfeature.ProviderResolutionDetail{
 			ResolutionError: openfeature.NewFlagNotFoundResolutionError(fmt.Sprintf("flag %q not found", flagKey)),
 			Reason:          openfeature.DefaultReason,
+			FlagMetadata:    withBigStatusMeta(nil, bigStatus),
 		}
 	}
 
 	// Enforce Toggle Feature Graph prerequisites encoded in flag metadata ("dependsOn").
 	if def.Metadata != nil {
 		if rawDeps, ok := (*def.Metadata)["dependsOn"]; ok {
-			if !p.prerequisitesSatisfied(rawDeps, flatCtx, depth+1) {
-				meta := openfeature.FlagMetadata{
+			if !p.prerequisitesSatisfied(ctx, rawDeps, evalFlatCtx, depth+1, bigStatus) {
+				meta := withBigStatusMeta(openfeature.FlagMetadata{
 					"prerequisite_failed": true,
-				}
+				}, bigStatus)
 				if def.Version != nil {
 					meta["version"] = *def.Version
 				}
@@ -350,12 +389,12 @@ func (p *LocalProvider) evaluate(flagKey string, defaultValue any, flatCtx openf
 		}
 	}
 
-	evalCtx := toFFContext(targetingKey, flatCtx)
+	evalCtx := toFFContext(targetingKey, evalFlatCtx)
 	val, res := def.Value(flagKey, evalCtx, goffflag.Context{
 		DefaultSdkValue: defaultValue,
 	})
 
-	meta := openfeature.FlagMetadata{}
+	meta := withBigStatusMeta(openfeature.FlagMetadata{}, bigStatus)
 	if def.Version != nil {
 		meta["version"] = *def.Version
 	}
@@ -377,11 +416,24 @@ func (p *LocalProvider) evaluate(flagKey string, defaultValue any, flatCtx openf
 	return val, detail
 }
 
-func (p *LocalProvider) prerequisitesSatisfied(rawDeps any, flatCtx openfeature.FlattenedContext, depth int) bool {
+func withBigStatusMeta(meta openfeature.FlagMetadata, bigStatus string) openfeature.FlagMetadata {
+	if meta == nil {
+		if bigStatus == "" {
+			return nil
+		}
+		meta = openfeature.FlagMetadata{}
+	}
+	if bigStatus != "" {
+		meta[BigSegmentsMetadataKey] = bigStatus
+	}
+	return meta
+}
+
+func (p *LocalProvider) prerequisitesSatisfied(ctx context.Context, rawDeps any, flatCtx openfeature.FlattenedContext, depth int, bigStatus string) bool {
 	switch deps := rawDeps.(type) {
 	case map[string]any:
 		for parentKey, expected := range deps {
-			val, detail := p.evaluate(parentKey, nil, flatCtx, depth)
+			val, detail := p.evaluate(ctx, parentKey, nil, flatCtx, depth, bigStatus)
 			if resolutionErrorCode(detail.ResolutionError) != "" || detail.Reason == openfeature.Reason("PREREQUISITE_FAILED") {
 				return false
 			}
@@ -391,7 +443,7 @@ func (p *LocalProvider) prerequisitesSatisfied(rawDeps any, flatCtx openfeature.
 		}
 	case map[string]string:
 		for parentKey, expected := range deps {
-			val, detail := p.evaluate(parentKey, nil, flatCtx, depth)
+			val, detail := p.evaluate(ctx, parentKey, nil, flatCtx, depth, bigStatus)
 			if resolutionErrorCode(detail.ResolutionError) != "" || detail.Reason == openfeature.Reason("PREREQUISITE_FAILED") {
 				return false
 			}

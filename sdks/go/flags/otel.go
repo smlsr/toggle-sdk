@@ -27,6 +27,16 @@ const (
 	MetricFlagQueries = "toggle.sdk.flag.queries"
 	// MetricFlagMisses counts unprovisioned/missed/type-mismatched flag queries with bounded attributes.
 	MetricFlagMisses = "toggle.sdk.flag.misses"
+	// MetricSegmentsSpoofStripped counts caller-supplied reserved toggle.* or currentDateTime keys stripped on ingress.
+	MetricSegmentsSpoofStripped = "toggle.segments.spoof.stripped"
+	// MetricSegmentsLookupCount counts Big Segment membership lookups by outcome and mode.
+	MetricSegmentsLookupCount = "toggle.segments.lookup.count"
+	// MetricSegmentsLookupDuration records Big Segment lookup latency in milliseconds.
+	MetricSegmentsLookupDuration = "toggle.segments.lookup.duration"
+	// MetricSegmentsReplicaLag records Big Segment replica staleness lag in seconds.
+	MetricSegmentsReplicaLag = "toggle.segments.replica.lag_seconds"
+	// MetricSegmentsStatus records Big Segment replica status (0=ok, 1=stale, 2=unavailable, 3=not_configured).
+	MetricSegmentsStatus = "toggle.segments.status"
 )
 
 // DurationBucketsUS defines explicit histogram boundaries in microseconds starting at 1us.
@@ -36,12 +46,17 @@ var DurationBucketsUS = []float64{
 
 // Metrics holds the OpenTelemetry metric instruments emitted by the Toggle Go SDK.
 type Metrics struct {
-	flagSet     string
-	evaluations metric.Int64Counter
-	durationUS  metric.Float64Histogram
-	stateGauge  metric.Int64Gauge
-	flagQueries metric.Int64Counter
-	flagMisses  metric.Int64Counter
+	flagSet          string
+	evaluations      metric.Int64Counter
+	durationUS       metric.Float64Histogram
+	stateGauge       metric.Int64Gauge
+	flagQueries      metric.Int64Counter
+	flagMisses       metric.Int64Counter
+	spoofStripped    metric.Int64Counter
+	segLookupCount   metric.Int64Counter
+	segLookupDurMS   metric.Float64Histogram
+	segReplicaLagSec metric.Float64Gauge
+	segStatusGauge   metric.Int64Gauge
 }
 
 // NewMetrics constructs the SDK's OpenTelemetry metric instruments using the given MeterProvider.
@@ -101,14 +116,141 @@ func NewMetrics(mp metric.MeterProvider, flagSet string) (*Metrics, error) {
 		return nil, err
 	}
 
+	spoofStripped, err := meter.Int64Counter(
+		MetricSegmentsSpoofStripped,
+		metric.WithDescription("Total caller-supplied reserved toggle.* or currentDateTime keys stripped on SDK ingress"),
+		metric.WithUnit("{key}"),
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	segLookupCount, err := meter.Int64Counter(
+		MetricSegmentsLookupCount,
+		metric.WithDescription("Total Big Segment lookups performed by the Toggle Go SDK"),
+		metric.WithUnit("{lookup}"),
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	segLookupDurMS, err := meter.Float64Histogram(
+		MetricSegmentsLookupDuration,
+		metric.WithDescription("Big Segment lookup latency in milliseconds"),
+		metric.WithUnit("ms"),
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	segReplicaLagSec, err := meter.Float64Gauge(
+		MetricSegmentsReplicaLag,
+		metric.WithDescription("Big Segment replica age since last successful sync in seconds"),
+		metric.WithUnit("s"),
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	segStatusGauge, err := meter.Int64Gauge(
+		MetricSegmentsStatus,
+		metric.WithDescription("Big Segment replica status (0=ok, 1=stale, 2=unavailable, 3=not_configured)"),
+	)
+	if err != nil {
+		return nil, err
+	}
+
 	return &Metrics{
-		flagSet:     flagSet,
-		evaluations: evaluations,
-		durationUS:  durationUS,
-		stateGauge:  stateGauge,
-		flagQueries: flagQueries,
-		flagMisses:  flagMisses,
+		flagSet:          flagSet,
+		evaluations:      evaluations,
+		durationUS:       durationUS,
+		stateGauge:       stateGauge,
+		flagQueries:      flagQueries,
+		flagMisses:       flagMisses,
+		spoofStripped:    spoofStripped,
+		segLookupCount:   segLookupCount,
+		segLookupDurMS:   segLookupDurMS,
+		segReplicaLagSec: segReplicaLagSec,
+		segStatusGauge:   segStatusGauge,
 	}, nil
+}
+
+// RecordSpoofStripped increments toggle.segments.spoof.stripped for stripped reserved context keys.
+func (m *Metrics) RecordSpoofStripped(ctx context.Context, entry string, count int64) {
+	if m == nil || m.spoofStripped == nil || count <= 0 {
+		return
+	}
+	if entry == "" {
+		entry = "sdk"
+	}
+	m.spoofStripped.Add(ctx, count, metric.WithAttributes(
+		attribute.String("entry", entry),
+		attribute.String("feature_flag.set.id", m.flagSet),
+		attribute.String("toggle.sdk.version", Version),
+	))
+}
+
+// RecordSegmentLookup records a Big Segment membership lookup outcome and latency in milliseconds.
+func (m *Metrics) RecordSegmentLookup(ctx context.Context, outcome, mode string, elapsed time.Duration) {
+	if m == nil {
+		return
+	}
+	if outcome == "" {
+		outcome = "unknown"
+	}
+	if mode == "" {
+		mode = "replica"
+	}
+	if m.segLookupCount != nil {
+		m.segLookupCount.Add(ctx, 1, metric.WithAttributes(
+			attribute.String("outcome", outcome),
+			attribute.String("mode", mode),
+			attribute.String("feature_flag.set.id", m.flagSet),
+			attribute.String("toggle.sdk.version", Version),
+		))
+	}
+	if m.segLookupDurMS != nil {
+		m.segLookupDurMS.Record(ctx, float64(elapsed.Nanoseconds())/1e6, metric.WithAttributes(
+			attribute.String("mode", mode),
+			attribute.String("feature_flag.set.id", m.flagSet),
+			attribute.String("toggle.sdk.version", Version),
+		))
+	}
+}
+
+// RecordSegmentReplicaHealth records Big Segment replica lag and status gauge values.
+func (m *Metrics) RecordSegmentReplicaHealth(ctx context.Context, status string, lagSeconds float64) {
+	if m == nil {
+		return
+	}
+	var code int64
+	switch status {
+	case SegmentStatusOK:
+		code = 0
+	case SegmentStatusStale:
+		code = 1
+	case SegmentStatusUnavailable:
+		code = 2
+	default:
+		status = SegmentStatusNotConfigured
+		code = 3
+	}
+	if m.segReplicaLagSec != nil {
+		if lagSeconds < 0 {
+			lagSeconds = 0
+		}
+		m.segReplicaLagSec.Record(ctx, lagSeconds, metric.WithAttributes(
+			attribute.String("feature_flag.set.id", m.flagSet),
+			attribute.String("toggle.sdk.version", Version),
+		))
+	}
+	if m.segStatusGauge != nil {
+		m.segStatusGauge.Record(ctx, code, metric.WithAttributes(
+			attribute.String("status", status),
+			attribute.String("feature_flag.set.id", m.flagSet),
+			attribute.String("toggle.sdk.version", Version),
+		))
+	}
 }
 
 // RecordQuery emits bounded-cardinality SDK query and miss OTel counters.

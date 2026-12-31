@@ -2,6 +2,7 @@ package flags
 
 import (
 	"container/list"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -62,11 +63,49 @@ type AllowListEntry struct {
 // AllowList is the explicit list of boolean flags exposed by GET /v1/flags.
 type AllowList []AllowListEntry
 
-// SnapshotResponse matches the Toggle Blueprint §12.4 browser snapshot contract.
+// SnapshotResponse matches the Toggle Blueprint §12.4 / ADR-0013 browser snapshot contract.
 type SnapshotResponse struct {
-	Enabled          bool            `json:"enabled"`
-	Flags            map[string]bool `json:"flags"`
-	PollAfterSeconds int             `json:"pollAfterSeconds"`
+	Enabled           bool            `json:"enabled"`
+	Flags             map[string]bool `json:"flags"`
+	PollAfterSeconds  int             `json:"pollAfterSeconds"`
+	BigSegmentsStatus string          `json:"bigSegmentsStatus,omitempty"`
+}
+
+// BFFFlagKind identifies the expected flag type in a typed BFF snapshot allow-list.
+type BFFFlagKind string
+
+const (
+	BFFFlagKindBoolean BFFFlagKind = "boolean"
+	BFFFlagKindString  BFFFlagKind = "string"
+	BFFFlagKindInt     BFFFlagKind = "int"
+	BFFFlagKindFloat   BFFFlagKind = "float"
+	BFFFlagKindObject  BFFFlagKind = "object"
+)
+
+// TypedAllowListEntry declares one browser-visible typed flag and its safe fallback default.
+type TypedAllowListEntry struct {
+	Key          string
+	Kind         BFFFlagKind
+	DefaultValue any
+}
+
+// TypedAllowList is the explicit list of typed flags exposed by BFFSnapshotHandler.
+type TypedAllowList []TypedAllowListEntry
+
+// BFFFlagEntry is one evaluated flag entry inside a typed ADR-0013 /v1/flags payload.
+type BFFFlagEntry struct {
+	Value   any    `json:"value"`
+	Variant string `json:"variant,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+	Version string `json:"version,omitempty"`
+}
+
+// TypedSnapshotResponse matches ADR-0013 /v1/flags for typed flags consumed by @ttec/toggle-web.
+type TypedSnapshotResponse struct {
+	Enabled           bool                    `json:"enabled"`
+	Flags             map[string]BFFFlagEntry `json:"flags"`
+	PollAfterSeconds  int                     `json:"pollAfterSeconds"`
+	BigSegmentsStatus string                  `json:"bigSegmentsStatus,omitempty"`
 }
 
 type snapshotConfig struct {
@@ -96,6 +135,272 @@ func WithSnapshotRateLimit(perMinute int) SnapshotOption {
 // WithSnapshotEnabledFunc supplies a callback indicating whether flags are enabled.
 func WithSnapshotEnabledFunc(fn func() bool) SnapshotOption {
 	return func(c *snapshotConfig) { c.enabledFn = fn }
+}
+
+// EvaluateBFFSnapshot evaluates an allow-list of boolean flags for evalCtx and returns an
+// ADR-0013 /v1/flags SnapshotResponse (including BigSegmentsStatus metadata when active).
+func EvaluateBFFSnapshot(
+	ctx context.Context,
+	client *openfeature.Client,
+	evalCtx openfeature.EvaluationContext,
+	allowList AllowList,
+	opts ...SnapshotOption,
+) SnapshotResponse {
+	cfg := snapshotConfig{
+		pollAfterSeconds: 30,
+		enabledFn:        Enabled,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+
+	sortedAllow := make([]AllowListEntry, len(allowList))
+	copy(sortedAllow, allowList)
+	sort.Slice(sortedAllow, func(i, j int) bool {
+		return sortedAllow[i].Key < sortedAllow[j].Key
+	})
+
+	enabled := true
+	if cfg.enabledFn != nil {
+		enabled = cfg.enabledFn()
+	}
+
+	evaluated := make(map[string]bool, len(sortedAllow))
+	bigStatus := ""
+	for _, entry := range sortedAllow {
+		if !enabled || client == nil {
+			evaluated[entry.Key] = entry.DefaultValue
+			continue
+		}
+		det, err := client.BooleanValueDetails(ctx, entry.Key, entry.DefaultValue, evalCtx)
+		if st, ok := det.FlagMetadata[BigSegmentsMetadataKey].(string); ok && st != "" {
+			bigStatus = mergeBigSegmentsStatus(bigStatus, st)
+		}
+		if err != nil {
+			evaluated[entry.Key] = entry.DefaultValue
+			continue
+		}
+		evaluated[entry.Key] = det.Value
+	}
+
+	return SnapshotResponse{
+		Enabled:           enabled,
+		Flags:             evaluated,
+		PollAfterSeconds:  cfg.pollAfterSeconds,
+		BigSegmentsStatus: bigStatus,
+	}
+}
+
+// EvaluateTypedBFFSnapshot evaluates an allow-list of typed flags (boolean, string, int, float,
+// object) for evalCtx and returns an ADR-0013 /v1/flags payload ready for @ttec/toggle-web.
+func EvaluateTypedBFFSnapshot(
+	ctx context.Context,
+	client *openfeature.Client,
+	evalCtx openfeature.EvaluationContext,
+	allowList TypedAllowList,
+	opts ...SnapshotOption,
+) TypedSnapshotResponse {
+	cfg := snapshotConfig{
+		pollAfterSeconds: 30,
+		enabledFn:        Enabled,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+
+	sortedAllow := make([]TypedAllowListEntry, len(allowList))
+	copy(sortedAllow, allowList)
+	sort.Slice(sortedAllow, func(i, j int) bool {
+		return sortedAllow[i].Key < sortedAllow[j].Key
+	})
+
+	enabled := true
+	if cfg.enabledFn != nil {
+		enabled = cfg.enabledFn()
+	}
+
+	evaluated := make(map[string]BFFFlagEntry, len(sortedAllow))
+	bigStatus := ""
+	for _, entry := range sortedAllow {
+		if !enabled || client == nil {
+			evaluated[entry.Key] = BFFFlagEntry{Value: entry.DefaultValue, Reason: "DEFAULT"}
+			continue
+		}
+		switch entry.Kind {
+		case BFFFlagKindString:
+			defVal, _ := entry.DefaultValue.(string)
+			det, _ := client.StringValueDetails(ctx, entry.Key, defVal, evalCtx)
+			bigStatus = mergeBigStatusFromMeta(bigStatus, det.FlagMetadata)
+			evaluated[entry.Key] = BFFFlagEntry{
+				Value:   det.Value,
+				Variant: det.Variant,
+				Reason:  string(det.Reason),
+				Version: metaVersion(det.FlagMetadata),
+			}
+		case BFFFlagKindInt:
+			defVal, _ := toInt64(entry.DefaultValue)
+			det, _ := client.IntValueDetails(ctx, entry.Key, defVal, evalCtx)
+			bigStatus = mergeBigStatusFromMeta(bigStatus, det.FlagMetadata)
+			evaluated[entry.Key] = BFFFlagEntry{
+				Value:   det.Value,
+				Variant: det.Variant,
+				Reason:  string(det.Reason),
+				Version: metaVersion(det.FlagMetadata),
+			}
+		case BFFFlagKindFloat:
+			defVal, _ := toFloat64(entry.DefaultValue)
+			det, _ := client.FloatValueDetails(ctx, entry.Key, defVal, evalCtx)
+			bigStatus = mergeBigStatusFromMeta(bigStatus, det.FlagMetadata)
+			evaluated[entry.Key] = BFFFlagEntry{
+				Value:   det.Value,
+				Variant: det.Variant,
+				Reason:  string(det.Reason),
+				Version: metaVersion(det.FlagMetadata),
+			}
+		case BFFFlagKindObject:
+			det, _ := client.ObjectValueDetails(ctx, entry.Key, entry.DefaultValue, evalCtx)
+			bigStatus = mergeBigStatusFromMeta(bigStatus, det.FlagMetadata)
+			evaluated[entry.Key] = BFFFlagEntry{
+				Value:   det.Value,
+				Variant: det.Variant,
+				Reason:  string(det.Reason),
+				Version: metaVersion(det.FlagMetadata),
+			}
+		default:
+			defVal, _ := entry.DefaultValue.(bool)
+			det, _ := client.BooleanValueDetails(ctx, entry.Key, defVal, evalCtx)
+			bigStatus = mergeBigStatusFromMeta(bigStatus, det.FlagMetadata)
+			evaluated[entry.Key] = BFFFlagEntry{
+				Value:   det.Value,
+				Variant: det.Variant,
+				Reason:  string(det.Reason),
+				Version: metaVersion(det.FlagMetadata),
+			}
+		}
+	}
+
+	return TypedSnapshotResponse{
+		Enabled:           enabled,
+		Flags:             evaluated,
+		PollAfterSeconds:  cfg.pollAfterSeconds,
+		BigSegmentsStatus: bigStatus,
+	}
+}
+
+func mergeBigStatusFromMeta(cur string, meta openfeature.FlagMetadata) string {
+	if st, ok := meta[BigSegmentsMetadataKey].(string); ok && st != "" {
+		return mergeBigSegmentsStatus(cur, st)
+	}
+	return cur
+}
+
+func bigSegmentsStatusRank(status string) int {
+	switch status {
+	case BigSegmentsStatusStoreError:
+		return 4
+	case BigSegmentsStatusStale:
+		return 3
+	case BigSegmentsStatusHealthy:
+		return 2
+	case BigSegmentsStatusNotConfigured:
+		return 1
+	default:
+		return 0
+	}
+}
+
+func mergeBigSegmentsStatus(cur, next string) string {
+	if bigSegmentsStatusRank(next) > bigSegmentsStatusRank(cur) {
+		return next
+	}
+	if cur != "" {
+		return cur
+	}
+	return next
+}
+
+func metaVersion(meta openfeature.FlagMetadata) string {
+	if v, ok := meta["version"].(string); ok {
+		return v
+	}
+	return ""
+}
+
+// BFFSnapshotHandler serves ADR-0013 GET /v1/flags typed snapshots (boolean, string, number,
+// object + bigSegmentsStatus) with ETag/304, Cache-Control: private, no-cache, and rate limiting.
+func BFFSnapshotHandler(
+	client *openfeature.Client,
+	extract ClaimsExtractor,
+	allowList TypedAllowList,
+	opts ...SnapshotOption,
+) http.Handler {
+	cfg := snapshotConfig{
+		pollAfterSeconds: 30,
+		rateLimitPerMin:  60,
+		enabledFn:        Enabled,
+		nowFn:            time.Now,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	limiter := newSubjectLimiter(cfg.rateLimitPerMin, cfg.nowFn)
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(VersionHeader, Version)
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		claims, ok := ClaimsFromContext(r.Context())
+		if !ok && extract != nil {
+			claims, ok = extract(r)
+		}
+		if !ok || claims.Scope == nil {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		subject := claims.Subject
+		if subject == "" {
+			subject = claims.Scope.TargetingKey()
+		}
+		if subject == "" {
+			subject = "anonymous"
+		}
+		if !limiter.Allow(subject) {
+			w.Header().Set("Retry-After", "60")
+			http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
+			return
+		}
+
+		respBody := EvaluateTypedBFFSnapshot(r.Context(), client, claims.Scope.EvalCtx(), allowList, opts...)
+		payload, err := json.Marshal(respBody)
+		if err != nil {
+			http.Error(w, "failed to encode snapshot", http.StatusInternalServerError)
+			return
+		}
+		sum := sha256.Sum256(payload)
+		etag := `"` + hex.EncodeToString(sum[:16]) + `"`
+
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "private, no-cache")
+		w.Header().Set("Vary", "Authorization")
+		w.Header().Set("ETag", etag)
+
+		if etagMatches(r.Header.Get("If-None-Match"), etag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(payload)
+		}
+	})
 }
 
 // SnapshotHandler builds a GET /v1/flags HTTP handler that evaluates an allow-list
@@ -158,31 +463,7 @@ func SnapshotHandler(
 			return
 		}
 
-		enabled := true
-		if cfg.enabledFn != nil {
-			enabled = cfg.enabledFn()
-		}
-
-		evaluated := make(map[string]bool, len(sortedAllow))
-		evalCtx := claims.Scope.EvalCtx()
-		for _, entry := range sortedAllow {
-			if !enabled || client == nil {
-				evaluated[entry.Key] = entry.DefaultValue
-				continue
-			}
-			val, err := client.BooleanValue(r.Context(), entry.Key, entry.DefaultValue, evalCtx)
-			if err != nil {
-				evaluated[entry.Key] = entry.DefaultValue
-				continue
-			}
-			evaluated[entry.Key] = val
-		}
-
-		respBody := SnapshotResponse{
-			Enabled:          enabled,
-			Flags:            evaluated,
-			PollAfterSeconds: cfg.pollAfterSeconds,
-		}
+		respBody := EvaluateBFFSnapshot(r.Context(), client, claims.Scope.EvalCtx(), sortedAllow, opts...)
 		payload, err := json.Marshal(respBody)
 		if err != nil {
 			http.Error(w, "failed to encode snapshot", http.StatusInternalServerError)

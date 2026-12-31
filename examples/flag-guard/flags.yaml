@@ -1,0 +1,44 @@
+flags:
+  - key: HOS-4101
+    name: VIP Workspace Release Gate
+    kind: release
+    valueType: boolean
+    owner: team-platform
+    removalDueDate: "2027-03-31"
+    enablementLink: HOS-4101
+    removalLink: HOS-4190
+    segments:
+      - vip-enterprise-tenants
+      - sanctioned-holdout
+  - key: HOS-4102
+    name: AI Model Routing Strategy
+    kind: release
+    valueType: string
+    owner: team-ai
+    removalDueDate: "2027-03-31"
+    enablementLink: HOS-4102
+    removalLink: HOS-4191
+    segments:
+      - vip-enterprise-tenants
+      - beta-voice-pilots
+  - key: ops-kill-legacy-ivr
+    name: Legacy IVR Kill-Switch
+    kind: ops
+    permanent: true
+    valueType: boolean
+    owner: team-sre
+    reviewDueDate: "2027-03-31"
+    enablementLink: HOS-4100
+segments:
+  - key: vip-enterprise-tenants
+    tier: big
+    status: active
+    owner: team-platform
+  - key: sanctioned-holdout
+    tier: big
+    status: active
+    owner: team-compliance
+  - key: beta-voice-pilots
+    tier: standard
+    status: active
+    owner: team-ai

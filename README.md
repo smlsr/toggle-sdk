@@ -2,9 +2,19 @@
 
 Automated public client-SDK and static-hygiene linter distribution mirror published from `TTEC-Digital-Humanify/toggle`.
 
-- **Current Release:** `1.0.0.5.3e045d5` (semver tag `v1.0.5`, Go SDK tag `sdks/go/v1.0.5`, floating major tag `v1`)
+- **Current Release:** `1.0.0.6.f6072e2` (semver tag `v1.0.6`, Go SDK tag `sdks/go/v1.0.6`, floating major tag `v1`)
 - **Zero Auth Required:** Works directly from external AI coding workers, GitHub Actions, Bitbucket Pipelines, and developer laptops with no `GOPRIVATE`, private git tokens, or registry logins.
-- **Contents:** Thin client SDKs (`sdks/go`, `sdks/web`, `sdks/node`, `sdks/python`), `tools/flag-guard` v2, reusable workflow `.github/workflows/flag-guard-reusable.yml`, and prebuilt verifiable artifacts under `packages/` (verified via `packages/SHA256SUMS`). Contains zero internal Toggle control-plane code, Terraform, or credentials.
+- **Contents:** Thin client SDKs (`sdks/go`, `sdks/web`, `sdks/node`, `sdks/python`) with Hybrid Standard + Big Segments support & ADR-0030 anti-spoofing, shared golden conformance vectors (`sdks/conformance/`), runnable MIT-licensed multi-language cookbook (`examples/`), `tools/flag-guard` v2, reusable workflow `.github/workflows/flag-guard-reusable.yml`, and prebuilt verifiable artifacts under `packages/` (verified via `packages/SHA256SUMS`). Contains zero internal Toggle control-plane code, Terraform, or credentials.
+
+## Runnable Examples Cookbook (`examples/`)
+
+See [`examples/README.md`](./examples/README.md) for runnable end-to-end projects showing every Toggle flag type (`boolean`, `string`, `int`/`float`, structured JSON `object`), multi-dimensional evaluation context, A/B experiments + OpenTelemetry metrics, feature-graph prerequisites, Tier 1 Standard Segments & Tier 2 Big Segments (`ModeLocal` replica + `ModeOFREP` + `BIG_SEGMENT_STALE` fail-closed), BFF `/v1/flags` + SSE bridges, and `flag-guard` CI enforcement across:
+
+- [`examples/go/`](./examples/go/)
+- [`examples/node/`](./examples/node/)
+- [`examples/web-react/`](./examples/web-react/)
+- [`examples/python/`](./examples/python/)
+- [`examples/flag-guard/`](./examples/flag-guard/)
 
 ## Quick Install
 
@@ -12,7 +22,7 @@ Automated public client-SDK and static-hygiene linter distribution mirror publis
 
 ```bash
 (
-  go get github.com/smlsr/toggle-sdk/sdks/go@v1.0.5
+  go get github.com/smlsr/toggle-sdk/sdks/go@v1.0.6
   go get github.com/open-feature/go-sdk@v1.21.0
   go mod edit -replace github.com/nikunjy/rules=github.com/go-feature-flag/rules@v0.0.0-20261213172105-a3e13064ce93
   go mod tidy
@@ -24,29 +34,29 @@ Automated public client-SDK and static-hygiene linter distribution mirror publis
 ### Web / React 19 UI (`@ttec/toggle-web`)
 
 ```bash
-npm install https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.5/packages/ttec-toggle-web-1.0.5.tgz
+npm install https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.6/packages/ttec-toggle-web-1.0.6.tgz
 # Or with pnpm:
-# pnpm add https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.5/packages/ttec-toggle-web-1.0.5.tgz
+# pnpm add https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.6/packages/ttec-toggle-web-1.0.6.tgz
 ```
 
 ### Node.js / BFF (`@ttec/toggle-node`)
 
 ```bash
-npm install https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.5/packages/ttec-toggle-node-1.0.5.tgz
+npm install https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.6/packages/ttec-toggle-node-1.0.6.tgz
 # Or with pnpm:
-# pnpm add https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.5/packages/ttec-toggle-node-1.0.5.tgz
+# pnpm add https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.6/packages/ttec-toggle-node-1.0.6.tgz
 ```
 
 ### Python Backend / ML (`ttec-toggle`)
 
 ```bash
-pip install https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.5/packages/ttec_toggle-1.0.0.5-py3-none-any.whl
+pip install https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.6/packages/ttec_toggle-1.0.0.6-py3-none-any.whl
 ```
 
 ### `flag-guard` v2 CLI & GitHub Actions Reusable Workflow
 
 ```bash
-pip install https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.5/packages/ttec_toggle_flag_guard-1.0.0.5-py3-none-any.whl
+pip install https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.6/packages/ttec_toggle_flag_guard-1.0.0.6-py3-none-any.whl
 flag-guard --version
 ```
 
@@ -63,6 +73,6 @@ jobs:
 
 ## License
 
-The Toggle client SDK wrappers (`sdks/go`, `sdks/web`, `sdks/node`, `sdks/python`) and `flag-guard` CLI (`tools/flag-guard`) distributed in this repository are licensed under the **MIT License** (see [`LICENSE`](./LICENSE) and [`NOTICE`](./NOTICE)).
+The Toggle client SDK wrappers (`sdks/go`, `sdks/web`, `sdks/node`, `sdks/python`), runnable SDK examples (`examples/`), and `flag-guard` CLI (`tools/flag-guard`) distributed in this repository are licensed under the **MIT License** (see [`LICENSE`](./LICENSE) and [`NOTICE`](./NOTICE)).
 
-This MIT License applies strictly and exclusively to the Toggle client SDK and `flag-guard` CLI wrapper code distributed in these SDK packages. It grants no license, right, or interest in the Toggle server, control plane, governance engine, console UI, specifications, trademarks, or any other TTEC Digital software or services.
+This MIT License applies strictly and exclusively to the Toggle client SDK and `flag-guard` CLI wrapper code (and runnable SDK examples) distributed in these SDK packages. It grants no license, right, or interest in the Toggle server, control plane, governance engine, console UI, specifications, trademarks, or any other TTEC Digital software or services.

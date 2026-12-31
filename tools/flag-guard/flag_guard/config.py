@@ -12,12 +12,15 @@ import yaml
 class ToggleRepoConfig:
     project: str = ""
     flag_sets: list[str] = field(default_factory=list)
+    segments: list[str] = field(default_factory=list)
+    manifest: str = ""
     exclude: list[str] = field(default_factory=list)
     extra_call_patterns: list[str] = field(default_factory=list)
     jira_projects: list[str] = field(default_factory=list)
     require_enablement_link: bool = True
     require_removal_link: bool = True
     check_go_mod: bool = True
+    check_reserved_context: bool = True
     stale_days: int = 30
     permanent_age_threshold_days: int = 180
     exception_max_days: int = 14
@@ -43,6 +46,8 @@ def load_repo_config(root: str | Path, config_path: str | Path | None = None) ->
     return ToggleRepoConfig(
         project=str(raw.get("project", "") or ""),
         flag_sets=[str(x) for x in (raw.get("flagSets") or raw.get("flag_sets") or [])],
+        segments=[str(x) for x in (raw.get("segments") or [])],
+        manifest=str(raw.get("manifest", "") or ""),
         exclude=[str(x) for x in (raw.get("exclude") or [])],
         extra_call_patterns=[
             str(x) for x in (raw.get("extraCallPatterns") or raw.get("extra_call_patterns") or [])
@@ -51,6 +56,9 @@ def load_repo_config(root: str | Path, config_path: str | Path | None = None) ->
         require_enablement_link=bool(policy.get("requireEnablementLink", True)),
         require_removal_link=bool(policy.get("requireRemovalLink", True)),
         check_go_mod=bool(policy.get("checkGoMod", raw.get("checkGoMod", True))),
+        check_reserved_context=bool(
+            policy.get("checkReservedContext", raw.get("checkReservedContext", True))
+        ),
         stale_days=int(policy.get("staleDays", 30)),
         permanent_age_threshold_days=int(policy.get("permanentAgeThresholdDays", 180)),
         exception_max_days=int(policy.get("exceptionMaxDays", 14)),

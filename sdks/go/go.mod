@@ -5,6 +5,7 @@ go 1.26.0
 replace github.com/nikunjy/rules => github.com/go-feature-flag/rules v0.0.0-20261213172105-a3e13064ce93
 
 require (
+	github.com/klauspost/compress v1.21.0
 	github.com/open-feature/go-sdk v1.21.0
 	github.com/thomaspoignant/go-feature-flag/modules/core v0.9.1
 	go.opentelemetry.io/otel v1.48.0

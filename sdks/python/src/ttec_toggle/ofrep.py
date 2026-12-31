@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """OFREP v1 HTTP relay client for the Toggle Python SDK."""
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ from typing import Any
 
 from ttec_toggle.evaluator import EvaluationDetails
 from ttec_toggle.metrics import ToggleMetrics
+from ttec_toggle.sanitize import sanitize_evaluation_context
 from ttec_toggle.version import VERSION, user_agent
 from ttec_toggle.watcher import (
     WatcherTelemetry,
@@ -74,7 +76,10 @@ class OFREPClient:
     def evaluate_bulk(self, context: dict[str, Any]) -> dict[str, EvaluationDetails]:
         if self._endpoint_disabled():
             return {}
-        payload = json.dumps({"context": context}).encode("utf-8")
+        clean_ctx, stripped = sanitize_evaluation_context(context)
+        if stripped > 0 and self._metrics is not None:
+            self._metrics.record_spoof_stripped(stripped, "sdk")
+        payload = json.dumps({"context": clean_ctx}).encode("utf-8")
         req = urllib.request.Request(
             f"{self._endpoint}/ofrep/v1/evaluate/flags",
             data=payload,
@@ -108,7 +113,10 @@ class OFREPClient:
     ) -> EvaluationDetails:
         started = time.perf_counter_ns()
         value_kind = infer_value_kind(expected_type, default_value)
-        details = self._evaluate_once(flag_key, default_value, context, expected_type, value_kind)
+        clean_ctx, stripped = sanitize_evaluation_context(context)
+        if stripped > 0 and self._metrics is not None:
+            self._metrics.record_spoof_stripped(stripped, "sdk")
+        details = self._evaluate_once(flag_key, default_value, clean_ctx, expected_type, value_kind)
         elapsed_us = (time.perf_counter_ns() - started) / 1000.0
         outcome = classify_watcher_outcome(details.reason, details.error_code)
         if self._metrics is not None:
@@ -189,7 +197,10 @@ class OFREPClient:
 
         val = parsed.get("value", default_value)
         if expected_type is not None:
-            wrong_bool = isinstance(val, bool) and expected_type is int
+            wrong_bool = isinstance(val, bool) and (
+                expected_type is int
+                or (isinstance(expected_type, tuple) and int in expected_type and bool not in expected_type)
+            )
             if wrong_bool or not isinstance(val, expected_type):
                 return EvaluationDetails(
                     flag_key=flag_key,
@@ -197,6 +208,7 @@ class OFREPClient:
                     reason="ERROR",
                     error_code="TYPE_MISMATCH",
                     error_message=f"flag {flag_key!r} returned {type(val).__name__}",
+                    flag_metadata=dict(parsed.get("metadata") or {}),
                 )
 
         return EvaluationDetails(

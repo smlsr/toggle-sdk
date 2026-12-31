@@ -1,0 +1,942 @@
+{
+  "schemaVersion": "1.0",
+  "description": "Shared golden conformance vectors verified identically by sdks/go, sdks/node, and sdks/python.",
+  "tupleHashingCases": [
+    {
+      "name": "single_exact_tenant",
+      "projectKey": "hos",
+      "envKey": "PROD",
+      "segmentKey": "vip-enterprise-tenants",
+      "pepperKey": "test-pepper-key-v1",
+      "subjectAttributes": [
+        "tenantId"
+      ],
+      "normalizers": {
+        "tenantId": "exact"
+      },
+      "context": {
+        "tenantId": "tnt_AcmeCorp"
+      },
+      "expectedValid": true,
+      "expectedCanonical": "tenantId=12:tnt_AcmeCorp",
+      "expectedDigestHex": "5e8e73667a08a0ffa436b2e47c6d31c3055e6cbb8331668f82191a5e4e050069"
+    },
+    {
+      "name": "composite_exact_and_lowercase_trim",
+      "projectKey": "hos",
+      "envKey": "PROD",
+      "segmentKey": "vip-users",
+      "pepperKey": "test-pepper-key-v1",
+      "subjectAttributes": [
+        "tenantId",
+        "email"
+      ],
+      "normalizers": {
+        "tenantId": "exact",
+        "email": "lowercase_trim"
+      },
+      "context": {
+        "tenantId": "tnt_01",
+        "email": "  Alice@Example.COM  "
+      },
+      "expectedValid": true,
+      "expectedCanonical": "tenantId=6:tnt_01\u001femail=17:alice@example.com",
+      "expectedDigestHex": "f1616232d97faee3f112ee05142653ba713baf39fa7d24fc1066c05956fca64d"
+    },
+    {
+      "name": "delimiter_collision_left",
+      "projectKey": "hos",
+      "envKey": "PROD",
+      "segmentKey": "composite-collision",
+      "pepperKey": "test-pepper-key-v1",
+      "subjectAttributes": [
+        "a",
+        "b"
+      ],
+      "normalizers": {
+        "a": "exact",
+        "b": "exact"
+      },
+      "context": {
+        "a": "x\u001fb=1:y",
+        "b": "z"
+      },
+      "expectedValid": true,
+      "expectedCanonical": "a=7:x\u001fb=1:y\u001fb=1:z",
+      "expectedDigestHex": "ba2a35a7e627e95803f5b8fe964d1799850ae13f7a693bdf7a401fdb0f355f2c"
+    },
+    {
+      "name": "delimiter_collision_right",
+      "projectKey": "hos",
+      "envKey": "PROD",
+      "segmentKey": "composite-collision",
+      "pepperKey": "test-pepper-key-v1",
+      "subjectAttributes": [
+        "a",
+        "b"
+      ],
+      "normalizers": {
+        "a": "exact",
+        "b": "exact"
+      },
+      "context": {
+        "a": "x",
+        "b": "y\u001fb=1:z"
+      },
+      "expectedValid": true,
+      "expectedCanonical": "a=1:x\u001fb=7:y\u001fb=1:z",
+      "expectedDigestHex": "ca752bb5f63f19d7b2729a3c5965252129e28f24421561c20787e54d71dc38d1"
+    },
+    {
+      "name": "utf8_multibyte_byte_length",
+      "projectKey": "hos",
+      "envKey": "PROD",
+      "segmentKey": "intl-tenants",
+      "pepperKey": "test-pepper-key-v1",
+      "subjectAttributes": [
+        "tenantId"
+      ],
+      "normalizers": {
+        "tenantId": "exact"
+      },
+      "context": {
+        "tenantId": "café-🚀"
+      },
+      "expectedValid": true,
+      "expectedCanonical": "tenantId=10:café-🚀",
+      "expectedDigestHex": "0a01d5a0234b737482c75a44e66fe60f6ae222d0fb3eecb5607ca7780c32196a"
+    },
+    {
+      "name": "numeric_scalar_attribute",
+      "projectKey": "hos",
+      "envKey": "PROD",
+      "segmentKey": "numeric-queue",
+      "pepperKey": "test-pepper-key-v1",
+      "subjectAttributes": [
+        "tenantId",
+        "queueId"
+      ],
+      "normalizers": {
+        "tenantId": "exact",
+        "queueId": "exact"
+      },
+      "context": {
+        "tenantId": "tnt_1",
+        "queueId": 42
+      },
+      "expectedValid": true,
+      "expectedCanonical": "tenantId=5:tnt_1\u001fqueueId=2:42",
+      "expectedDigestHex": "3c47fa394a64a2b05bfe841cabdc932c05a14f536181cb9d0bfa8dd74c4f9bda"
+    },
+    {
+      "name": "missing_attribute_unknown",
+      "projectKey": "hos",
+      "envKey": "PROD",
+      "segmentKey": "vip-enterprise-tenants",
+      "pepperKey": "test-pepper-key-v1",
+      "subjectAttributes": [
+        "tenantId",
+        "userId"
+      ],
+      "normalizers": {
+        "tenantId": "exact",
+        "userId": "exact"
+      },
+      "context": {
+        "tenantId": "tnt_1"
+      },
+      "expectedValid": false,
+      "expectedCanonical": "",
+      "expectedDigestHex": ""
+    },
+    {
+      "name": "empty_after_trim_unknown",
+      "projectKey": "hos",
+      "envKey": "PROD",
+      "segmentKey": "vip-enterprise-tenants",
+      "pepperKey": "test-pepper-key-v1",
+      "subjectAttributes": [
+        "email"
+      ],
+      "normalizers": {
+        "email": "lowercase_trim"
+      },
+      "context": {
+        "email": "   "
+      },
+      "expectedValid": false,
+      "expectedCanonical": "",
+      "expectedDigestHex": ""
+    },
+    {
+      "name": "non_scalar_array_unknown",
+      "projectKey": "hos",
+      "envKey": "PROD",
+      "segmentKey": "vip-enterprise-tenants",
+      "pepperKey": "test-pepper-key-v1",
+      "subjectAttributes": [
+        "tenantId"
+      ],
+      "normalizers": {
+        "tenantId": "exact"
+      },
+      "context": {
+        "tenantId": [
+          "tnt_1",
+          "tnt_2"
+        ]
+      },
+      "expectedValid": false,
+      "expectedCanonical": "",
+      "expectedDigestHex": ""
+    },
+    {
+      "name": "boolean_non_scalar_rejected",
+      "projectKey": "hos",
+      "envKey": "PROD",
+      "segmentKey": "vip-enterprise-tenants",
+      "pepperKey": "test-pepper-key-v1",
+      "subjectAttributes": [
+        "tenantId"
+      ],
+      "normalizers": {
+        "tenantId": "exact"
+      },
+      "context": {
+        "tenantId": true
+      },
+      "expectedValid": false,
+      "expectedCanonical": "",
+      "expectedDigestHex": ""
+    },
+    {
+      "name": "scientific_float_canonical_parity",
+      "projectKey": "hos",
+      "envKey": "PROD",
+      "segmentKey": "float-score",
+      "pepperKey": "test-pepper-key-v1",
+      "subjectAttributes": [
+        "score"
+      ],
+      "normalizers": {
+        "score": "exact"
+      },
+      "context": {
+        "score": 1.5e-7
+      },
+      "expectedValid": true,
+      "expectedCanonical": "score=6:1.5e-7",
+      "expectedDigestHex": "10a6290659c8b0cec18e88a5ea10fec2db4163aed07581e6656d64cd4426fd0a"
+    }
+  ],
+  "queryCases": [
+    {
+      "name": "logical_or_and_equal_left_associative_precedence",
+      "query": "role eq \"admin\" or tier eq \"vip\" and region eq \"eu\"",
+      "context": {
+        "role": "admin",
+        "tier": "standard",
+        "region": "us"
+      },
+      "expected": false
+    },
+    {
+      "name": "semver_rejects_leading_v_prefix",
+      "query": "appVersion ge 2.0.0",
+      "context": {
+        "appVersion": "v2.5.0"
+      },
+      "expected": false
+    },
+    {
+      "name": "eq_case_insensitive",
+      "query": "role eq \"ADMIN\"",
+      "context": {
+        "role": "admin"
+      },
+      "expected": true
+    },
+    {
+      "name": "ne_case_insensitive",
+      "query": "role ne \"ADMIN\"",
+      "context": {
+        "role": "admin"
+      },
+      "expected": false
+    },
+    {
+      "name": "ne_different_string",
+      "query": "role ne \"ADMIN\"",
+      "context": {
+        "role": "viewer"
+      },
+      "expected": true
+    },
+    {
+      "name": "ne_missing_attr_is_false",
+      "query": "role ne \"ADMIN\"",
+      "context": {},
+      "expected": false
+    },
+    {
+      "name": "in_case_sensitive_match",
+      "query": "tenantId in [\"tnt_Alpha\", \"tnt_Beta\"]",
+      "context": {
+        "tenantId": "tnt_Alpha"
+      },
+      "expected": true
+    },
+    {
+      "name": "in_case_sensitive_mismatch",
+      "query": "tenantId in [\"tnt_Alpha\", \"tnt_Beta\"]",
+      "context": {
+        "tenantId": "tnt_alpha"
+      },
+      "expected": false
+    },
+    {
+      "name": "co_case_insensitive",
+      "query": "email co \"@TTEC.COM\"",
+      "context": {
+        "email": "alice@ttec.com"
+      },
+      "expected": true
+    },
+    {
+      "name": "sw_case_insensitive",
+      "query": "siteId sw \"US-EAST\"",
+      "context": {
+        "siteId": "us-east-1"
+      },
+      "expected": true
+    },
+    {
+      "name": "ew_case_insensitive",
+      "query": "queueId ew \"-VIP\"",
+      "context": {
+        "queueId": "billing-vip"
+      },
+      "expected": true
+    },
+    {
+      "name": "numeric_gt_lt_ge_le",
+      "query": "score ge 80 and score lt 95",
+      "context": {
+        "score": 80
+      },
+      "expected": true
+    },
+    {
+      "name": "numeric_float_le",
+      "query": "confidence le 0.85 and retries gt 1",
+      "context": {
+        "confidence": 0.82,
+        "retries": 2
+      },
+      "expected": true
+    },
+    {
+      "name": "numeric_in_doubles",
+      "query": "tier in [1.0, 2.0, 3.0]",
+      "context": {
+        "tier": 2
+      },
+      "expected": true
+    },
+    {
+      "name": "parens_and_or_not",
+      "query": "((plan eq \"pro\" or plan eq \"enterprise\") and not (region in [\"cn-north\", \"ru-west\"]))",
+      "context": {
+        "plan": "ENTERPRISE",
+        "region": "us-east"
+      },
+      "expected": true
+    },
+    {
+      "name": "parens_not_excludes",
+      "query": "((plan eq \"pro\" or plan eq \"enterprise\") and not (region in [\"cn-north\", \"ru-west\"]))",
+      "context": {
+        "plan": "enterprise",
+        "region": "cn-north"
+      },
+      "expected": false
+    },
+    {
+      "name": "tier1_standard_segment_included",
+      "query": "(((tenantId in [\"tnt_vip\"]) or (tier eq \"enterprise\" and role eq \"admin\")) and not (tenantId in [\"tnt_holdout\"]))",
+      "context": {
+        "tenantId": "tnt_vip",
+        "tier": "starter",
+        "role": "viewer"
+      },
+      "expected": true
+    },
+    {
+      "name": "tier1_standard_segment_rule",
+      "query": "(((tenantId in [\"tnt_vip\"]) or (tier eq \"enterprise\" and role eq \"admin\")) and not (tenantId in [\"tnt_holdout\"]))",
+      "context": {
+        "tenantId": "tnt_other",
+        "tier": "enterprise",
+        "role": "admin"
+      },
+      "expected": true
+    },
+    {
+      "name": "tier1_standard_segment_excluded_wins",
+      "query": "(((tenantId in [\"tnt_vip\", \"tnt_holdout\"]) or (tier eq \"enterprise\" and role eq \"admin\")) and not (tenantId in [\"tnt_holdout\"]))",
+      "context": {
+        "tenantId": "tnt_holdout",
+        "tier": "enterprise",
+        "role": "admin"
+      },
+      "expected": false
+    },
+    {
+      "name": "present_operator_true",
+      "query": "lobId pr and not (blocked pr)",
+      "context": {
+        "lobId": "healthcare"
+      },
+      "expected": true
+    },
+    {
+      "name": "present_operator_false",
+      "query": "lobId pr and not (blocked pr)",
+      "context": {
+        "lobId": "healthcare",
+        "blocked": true
+      },
+      "expected": false
+    },
+    {
+      "name": "semver_range_match",
+      "query": "appVersion ge 2.1.0 and appVersion lt 3.0.0",
+      "context": {
+        "appVersion": "2.4.1"
+      },
+      "expected": true
+    },
+    {
+      "name": "semver_range_mismatch",
+      "query": "appVersion ge 2.1.0 and appVersion lt 3.0.0",
+      "context": {
+        "appVersion": "1.9.9"
+      },
+      "expected": false
+    },
+    {
+      "name": "big_segment_slot_eq_true_member",
+      "query": "(toggle.seg.s_vip0401a eq true)",
+      "context": {
+        "toggle": {
+          "seg": {
+            "s_vip0401a": true
+          },
+          "st": "ok",
+          "epoch": 10
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "big_segment_slot_eq_true_nonmember",
+      "query": "(toggle.seg.s_vip0401a eq true)",
+      "context": {
+        "toggle": {
+          "seg": {
+            "s_vip0401a": false
+          },
+          "st": "ok",
+          "epoch": 10
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "big_segment_slot_eq_true_unknown_omitted",
+      "query": "(toggle.seg.s_vip0401a eq true)",
+      "context": {
+        "toggle": {
+          "seg": {},
+          "st": "stale",
+          "epoch": 10
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "big_segment_slot_eq_false_nonmember",
+      "query": "(toggle.seg.s_vip0401a eq false)",
+      "context": {
+        "toggle": {
+          "seg": {
+            "s_vip0401a": false
+          },
+          "st": "ok",
+          "epoch": 10
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "big_segment_slot_eq_false_member",
+      "query": "(toggle.seg.s_vip0401a eq false)",
+      "context": {
+        "toggle": {
+          "seg": {
+            "s_vip0401a": true
+          },
+          "st": "ok",
+          "epoch": 10
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "big_segment_slot_eq_false_unknown_fail_closed",
+      "query": "(toggle.seg.s_vip0401a eq false)",
+      "context": {
+        "toggle": {
+          "seg": {},
+          "st": "stale",
+          "epoch": 10
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "combined_big_and_standard_and_attr",
+      "query": "((toggle.seg.s_vip0401a eq true) and lobId eq \"healthcare\" and (toggle.seg.s_hld9900b eq false))",
+      "context": {
+        "lobId": "HEALTHCARE",
+        "toggle": {
+          "seg": {
+            "s_vip0401a": true,
+            "s_hld9900b": false
+          },
+          "st": "ok",
+          "epoch": 10
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "combined_big_unknown_exclusion_fail_closed",
+      "query": "((toggle.seg.s_vip0401a eq true) and (toggle.seg.s_hld9900b eq false))",
+      "context": {
+        "toggle": {
+          "seg": {
+            "s_vip0401a": true
+          },
+          "st": "stale",
+          "epoch": 10
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "invalid_op_not_negated_by_not",
+      "query": "not (role co 5)",
+      "context": {
+        "role": "admin"
+      },
+      "expected": false
+    },
+    {
+      "name": "colon_namespaced_attribute_identifier",
+      "query": "urn:tenant:id eq \"t1\"",
+      "context": {
+        "urn:tenant:id": "t1"
+      },
+      "expected": true
+    }
+  ],
+  "flagDocument": {
+    "vip-copilot-enabled": {
+      "variations": {
+        "off": false,
+        "on": true
+      },
+      "targeting": [
+        {
+          "name": "vip-non-holdout",
+          "query": "((toggle.seg.s_vip0401a eq true) and (toggle.seg.s_hld9900b eq false))",
+          "variation": "on"
+        }
+      ],
+      "defaultRule": {
+        "variation": "off"
+      },
+      "version": "1.0.0"
+    },
+    "ai-model-route": {
+      "variations": {
+        "default": "gpt-5.4-mini",
+        "vip": "claude-opus-5-5",
+        "enterprise": "gemini-4-neon"
+      },
+      "targeting": [
+        {
+          "name": "vip-big-segment",
+          "query": "(toggle.seg.s_vip0401a eq true) and lobId eq \"healthcare\"",
+          "variation": "vip"
+        },
+        {
+          "name": "tier1-standard-segment",
+          "query": "(((tenantId in [\"tnt_globex\"]) or (role eq \"admin\")) and not (tenantId in [\"tnt_blocked\"]))",
+          "variation": "enterprise"
+        }
+      ],
+      "defaultRule": {
+        "variation": "default"
+      },
+      "version": "2.0.0"
+    },
+    "vip-child-feature": {
+      "variations": {
+        "off": false,
+        "on": true
+      },
+      "defaultRule": {
+        "variation": "on"
+      },
+      "metadata": {
+        "dependsOn": {
+          "vip-copilot-enabled": true
+        }
+      },
+      "version": "1.1.0"
+    },
+    "rate-limit-rpm": {
+      "variations": {
+        "standard": 120,
+        "vip": 1000
+      },
+      "targeting": [
+        {
+          "name": "vip-rpm",
+          "query": "(toggle.seg.s_vip0401a eq true)",
+          "variation": "vip"
+        }
+      ],
+      "defaultRule": {
+        "variation": "standard"
+      }
+    },
+    "sla-config": {
+      "variations": {
+        "standard": {
+          "tier": "standard",
+          "maxRetries": 2
+        },
+        "vip": {
+          "tier": "vip",
+          "maxRetries": 5
+        }
+      },
+      "targeting": [
+        {
+          "name": "vip-sla",
+          "query": "(toggle.seg.s_vip0401a eq true)",
+          "variation": "vip"
+        }
+      ],
+      "defaultRule": {
+        "variation": "standard"
+      }
+    },
+    "ab-split-50-50": {
+      "variations": {
+        "control": "A",
+        "treatment": "B"
+      },
+      "defaultRule": {
+        "percentage": {
+          "control": 50,
+          "treatment": 50
+        }
+      }
+    },
+    "relative-weights": {
+      "variations": {
+        "a": "alpha",
+        "b": "beta"
+      },
+      "defaultRule": {
+        "percentage": {
+          "a": 1,
+          "b": 1
+        }
+      }
+    }
+  },
+  "segmentFixture": {
+    "projectKey": "hos",
+    "envKey": "PROD",
+    "epoch": 42,
+    "segments": [
+      {
+        "segmentKey": "vip-enterprise-tenants",
+        "slot": "s_vip0401a",
+        "generationId": "gen_vip_14",
+        "mode": "replicated",
+        "staleBehavior": "fail_closed",
+        "maxStalenessSeconds": 60,
+        "subjectAttributes": [
+          "tenantId"
+        ],
+        "normalizers": {
+          "tenantId": "exact"
+        },
+        "pepperKey": "test-pepper-key-v1",
+        "digestsHex": [
+          "4a220b3fe81ba2aa2b55b0bc1e8d2a5f29ebdd676f8f9b76d979e5e51d10770d"
+        ]
+      },
+      {
+        "segmentKey": "sanctioned-holdout",
+        "slot": "s_hld9900b",
+        "generationId": "gen_hld_03",
+        "mode": "replicated",
+        "staleBehavior": "fail_closed",
+        "maxStalenessSeconds": 60,
+        "subjectAttributes": [
+          "tenantId"
+        ],
+        "normalizers": {
+          "tenantId": "exact"
+        },
+        "pepperKey": "test-pepper-key-v1",
+        "digestsHex": [
+          "1ff69668452070b7fe159a0449d76de6fcc6f2073736d6d96ab05f02cdaf61a5"
+        ]
+      }
+    ]
+  },
+  "flagEvaluationCases": [
+    {
+      "name": "vip_member_not_holdout_boolean_on",
+      "flagKey": "vip-copilot-enabled",
+      "kind": "boolean",
+      "defaultValue": false,
+      "context": {
+        "targetingKey": "tnt_acmecorp",
+        "tenantId": "tnt_acmecorp",
+        "lobId": "healthcare"
+      },
+      "stale": false,
+      "expectedValue": true,
+      "expectedVariant": "on",
+      "expectedReason": "TARGETING_MATCH",
+      "expectedBigSegmentsStatus": "HEALTHY"
+    },
+    {
+      "name": "spoof_attempt_stripped_non_member_denied",
+      "flagKey": "vip-copilot-enabled",
+      "kind": "boolean",
+      "defaultValue": false,
+      "context": {
+        "targetingKey": "tnt_attacker",
+        "tenantId": "tnt_attacker",
+        "toggle": {
+          "seg": {
+            "s_vip0401a": true,
+            "s_hld9900b": false
+          },
+          "st": "ok",
+          "epoch": 999
+        },
+        "toggle.seg.s_vip0401a": true,
+        "gofeatureflag.currentDateTime": "2030-01-01T00:00:00Z"
+      },
+      "stale": false,
+      "expectedValue": false,
+      "expectedVariant": "off",
+      "expectedReason": "DEFAULT",
+      "expectedBigSegmentsStatus": "HEALTHY"
+    },
+    {
+      "name": "missing_subject_attr_fail_closed",
+      "flagKey": "vip-copilot-enabled",
+      "kind": "boolean",
+      "defaultValue": false,
+      "context": {
+        "targetingKey": "usr_no_tenant"
+      },
+      "stale": false,
+      "expectedValue": false,
+      "expectedVariant": "off",
+      "expectedReason": "DEFAULT",
+      "expectedBigSegmentsStatus": "HEALTHY"
+    },
+    {
+      "name": "stale_fail_closed_denies_vip_and_marks_stale",
+      "flagKey": "vip-copilot-enabled",
+      "kind": "boolean",
+      "defaultValue": false,
+      "context": {
+        "targetingKey": "tnt_acmecorp",
+        "tenantId": "tnt_acmecorp"
+      },
+      "stale": true,
+      "expectedValue": false,
+      "expectedVariant": "off",
+      "expectedReason": "DEFAULT",
+      "expectedBigSegmentsStatus": "BIG_SEGMENT_STALE"
+    },
+    {
+      "name": "vip_healthcare_string_routing",
+      "flagKey": "ai-model-route",
+      "kind": "string",
+      "defaultValue": "fallback",
+      "context": {
+        "targetingKey": "tnt_acmecorp",
+        "tenantId": "tnt_acmecorp",
+        "lobId": "Healthcare"
+      },
+      "stale": false,
+      "expectedValue": "claude-opus-5-5",
+      "expectedVariant": "vip",
+      "expectedReason": "TARGETING_MATCH",
+      "expectedBigSegmentsStatus": "HEALTHY"
+    },
+    {
+      "name": "tier1_standard_segment_string_routing",
+      "flagKey": "ai-model-route",
+      "kind": "string",
+      "defaultValue": "fallback",
+      "context": {
+        "targetingKey": "tnt_globex",
+        "tenantId": "tnt_globex",
+        "role": "viewer"
+      },
+      "stale": false,
+      "expectedValue": "gemini-4-neon",
+      "expectedVariant": "enterprise",
+      "expectedReason": "TARGETING_MATCH",
+      "expectedBigSegmentsStatus": "HEALTHY"
+    },
+    {
+      "name": "prerequisite_satisfied_via_big_segment_parent",
+      "flagKey": "vip-child-feature",
+      "kind": "boolean",
+      "defaultValue": false,
+      "context": {
+        "targetingKey": "tnt_acmecorp",
+        "tenantId": "tnt_acmecorp"
+      },
+      "stale": false,
+      "expectedValue": true,
+      "expectedVariant": "on",
+      "expectedReason": "STATIC",
+      "expectedBigSegmentsStatus": "HEALTHY"
+    },
+    {
+      "name": "prerequisite_failed_for_non_vip",
+      "flagKey": "vip-child-feature",
+      "kind": "boolean",
+      "defaultValue": false,
+      "context": {
+        "targetingKey": "tnt_regular",
+        "tenantId": "tnt_regular"
+      },
+      "stale": false,
+      "expectedValue": false,
+      "expectedVariant": "",
+      "expectedReason": "PREREQUISITE_FAILED",
+      "expectedBigSegmentsStatus": "HEALTHY"
+    },
+    {
+      "name": "vip_number_rate_limit",
+      "flagKey": "rate-limit-rpm",
+      "kind": "number",
+      "defaultValue": 60,
+      "context": {
+        "targetingKey": "tnt_acmecorp",
+        "tenantId": "tnt_acmecorp"
+      },
+      "stale": false,
+      "expectedValue": 1000,
+      "expectedVariant": "vip",
+      "expectedReason": "TARGETING_MATCH",
+      "expectedBigSegmentsStatus": "HEALTHY"
+    },
+    {
+      "name": "vip_object_sla_config",
+      "flagKey": "sla-config",
+      "kind": "object",
+      "defaultValue": {
+        "tier": "fallback",
+        "maxRetries": 1
+      },
+      "context": {
+        "targetingKey": "tnt_acmecorp",
+        "tenantId": "tnt_acmecorp"
+      },
+      "stale": false,
+      "expectedValue": {
+        "tier": "vip",
+        "maxRetries": 5
+      },
+      "expectedVariant": "vip",
+      "expectedReason": "TARGETING_MATCH",
+      "expectedBigSegmentsStatus": "HEALTHY"
+    },
+    {
+      "name": "goff_percentage_50_50_user_1_control",
+      "flagKey": "ab-split-50-50",
+      "kind": "string",
+      "defaultValue": "fallback",
+      "context": {
+        "targetingKey": "user-1"
+      },
+      "stale": false,
+      "expectedValue": "A",
+      "expectedVariant": "control",
+      "expectedReason": "SPLIT",
+      "expectedBigSegmentsStatus": "HEALTHY"
+    },
+    {
+      "name": "goff_percentage_50_50_user_3_treatment",
+      "flagKey": "ab-split-50-50",
+      "kind": "string",
+      "defaultValue": "fallback",
+      "context": {
+        "targetingKey": "user-3"
+      },
+      "stale": false,
+      "expectedValue": "B",
+      "expectedVariant": "treatment",
+      "expectedReason": "SPLIT",
+      "expectedBigSegmentsStatus": "HEALTHY"
+    },
+    {
+      "name": "goff_percentage_relative_weights_user_1_beta",
+      "flagKey": "relative-weights",
+      "kind": "string",
+      "defaultValue": "fallback",
+      "context": {
+        "targetingKey": "user-1"
+      },
+      "stale": false,
+      "expectedValue": "beta",
+      "expectedVariant": "b",
+      "expectedReason": "SPLIT",
+      "expectedBigSegmentsStatus": "HEALTHY"
+    },
+    {
+      "name": "goff_percentage_relative_weights_user_2_alpha",
+      "flagKey": "relative-weights",
+      "kind": "string",
+      "defaultValue": "fallback",
+      "context": {
+        "targetingKey": "user-2"
+      },
+      "stale": false,
+      "expectedValue": "alpha",
+      "expectedVariant": "a",
+      "expectedReason": "SPLIT",
+      "expectedBigSegmentsStatus": "HEALTHY"
+    }
+  ]
+}

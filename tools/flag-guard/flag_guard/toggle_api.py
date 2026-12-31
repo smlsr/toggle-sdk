@@ -11,7 +11,7 @@ import urllib.parse
 import urllib.request
 
 from .manifest import normalize_flag_record
-from .models import FlagRecord, GuardResult
+from .models import FlagRecord, GuardResult, SegmentRecord
 
 RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
 
@@ -134,6 +134,53 @@ class ToggleApiClient:
             cursor = str(next_cursor)
 
         return records
+
+    def fetch_segments(self, project: str | None = None) -> dict[str, SegmentRecord]:
+        """Fetch declared segments from GET /api/v1/projects/{p}/segments with cursor pagination."""
+        proj = urllib.parse.quote(project or self.project, safe="")
+        cursor: str | None = None
+        segments: dict[str, SegmentRecord] = {}
+
+        while True:
+            query = f"?cursor={urllib.parse.quote(cursor)}" if cursor else ""
+            url = f"{self.base_url}/api/v1/projects/{proj}/segments{query}"
+            data = self._request_json("GET", url)
+
+            items: list[dict[str, Any]]
+            if isinstance(data, list):
+                items = data
+                next_cursor = None
+            elif isinstance(data, dict):
+                raw_items = data.get("segments") or data.get("items") or data.get("data") or []
+                items = raw_items if isinstance(raw_items, list) else []
+                next_cursor = data.get("nextCursor") or data.get("next_cursor")
+            else:
+                items = []
+                next_cursor = None
+
+            for entry in items:
+                if isinstance(entry, dict):
+                    seg_key = str(entry.get("key") or entry.get("segmentKey") or "").strip()
+                    if not seg_key:
+                        continue
+                    raw_attrs = entry.get("subjectAttributes") or entry.get("subject_attributes") or []
+                    attrs = tuple(
+                        str(a.get("name") if isinstance(a, dict) else a).strip()
+                        for a in raw_attrs
+                        if (isinstance(a, dict) and a.get("name")) or (isinstance(a, str) and a.strip())
+                    )
+                    segments[seg_key] = SegmentRecord(
+                        key=seg_key,
+                        tier=str(entry.get("tier") or entry.get("kind") or "standard").strip().lower(),
+                        slot=str(entry.get("slot") or "").strip(),
+                        subject_attributes=attrs,
+                        status=str(entry.get("status") or "active").strip().lower(),
+                    )
+            if not next_cursor or next_cursor == cursor:
+                break
+            cursor = str(next_cursor)
+
+        return segments
 
     def upload_report(
         self,

@@ -1,6 +1,6 @@
 {
   "name": "@ttec/toggle-web",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "description": "Toggle Browser SDK and React 19 hooks with ETag/SSE live refresh and OpenTelemetry metrics",
   "license": "MIT",
   "type": "module",

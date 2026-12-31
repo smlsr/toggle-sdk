@@ -1,4 +1,5 @@
-"""Toggle Python client, OpenFeature-compatible provider, dormancy, and snapshots."""
+# SPDX-License-Identifier: MIT
+"""Toggle Python client, OpenFeature-compatible provider, dormancy, and BFF snapshots."""
 
 from __future__ import annotations
 
@@ -8,7 +9,7 @@ import logging
 import os
 import threading
 from enum import Enum
-from typing import Any, Mapping, Protocol
+from typing import Any, Callable, Mapping, Protocol
 
 from opentelemetry.metrics import MeterProvider
 
@@ -16,6 +17,11 @@ from ttec_toggle.evaluator import EvaluationDetails, LocalRuleEvaluator
 from ttec_toggle.metrics import State, ToggleMetrics
 from ttec_toggle.ofrep import OFREPClient
 from ttec_toggle.scopes import Scope, get_active_scope
+from ttec_toggle.segments import (
+    BIG_SEGMENTS_STATUS_NOT_CONFIGURED,
+    DEFAULT_SEGMENT_POLL_INTERVAL_SECONDS,
+    SegmentReplica,
+)
 from ttec_toggle.version import VERSION, VERSION_HEADER
 from ttec_toggle.watcher import (
     DEFAULT_WATCHER_FLUSH_INTERVAL_SECONDS,
@@ -97,9 +103,7 @@ def _parse_ms_env(key: str, default_seconds: float) -> float:
 
 
 class ToggleProvider:
-    """OpenFeature-compatible provider wrapping local GOFF rules or OFREP with
-    dormancy-by-default and background recovery from degraded startup.
-    """
+    """OpenFeature-compatible provider wrapping local GOFF rules, Big Segments, or OFREP."""
 
     def __init__(
         self,
@@ -121,6 +125,11 @@ class ToggleProvider:
         watcher_flush_interval_seconds: float | None = None,
         watcher_enabled: bool | None = None,
         offline: bool = False,
+        segments_endpoint: str | None = None,
+        segments_cache_dir: str | None = None,
+        segments_poll_interval_seconds: float | None = None,
+        segments_sse_enabled: bool = False,
+        segment_replica: SegmentReplica | None = None,
     ) -> None:
         self.service = service
         self.flag_set = flag_set or os.getenv("TOGGLE_FLAG_SET") or service
@@ -132,6 +141,7 @@ class ToggleProvider:
         self._state: State = State.OFF
         self._active: FeatureProvider = NoopProvider()
         self._local: LocalRuleEvaluator | None = None
+        self._segment_replica: SegmentReplica | None = None
         self._stop_retry = threading.Event()
         self._shutdown = False
         self._retry_thread: threading.Thread | None = None
@@ -178,9 +188,6 @@ class ToggleProvider:
             if watcher_endpoint is not None
             else _resolve_env_first("TOGGLE_WATCHER_ENDPOINT", "TOGGLE_INGEST_URL")
         ).strip()
-        # In OFREP mode, every evaluation hits Toggle's OFREP server with X-Toggle-SDK,
-        # X-Toggle-Service, and X-Toggle-Value-Kind headers so the server captures queries/misses
-        # directly; disabling client-side /ingest/v1/watcher flushes prevents double-counting.
         watcher_disabled = (watcher_enabled is False) or (mode == EvaluationMode.OFREP)
         if watcher_disabled:
             eff_watcher_ep = ""
@@ -208,6 +215,33 @@ class ToggleProvider:
             ),
         )
 
+        if segment_replica is not None:
+            self._segment_replica = segment_replica
+        elif not kill_off and not offline:
+            eff_seg_ep = (
+                segments_endpoint
+                if segments_endpoint is not None
+                else _resolve_env_first("TOGGLE_SEGMENTS_URL")
+            ).strip()
+            if not _is_disabled(eff_seg_ep):
+                self._segment_replica = SegmentReplica(
+                    endpoint=eff_seg_ep,
+                    api_key=eff_key,
+                    service=self.service,
+                    cache_dir=(
+                        segments_cache_dir
+                        if segments_cache_dir is not None
+                        else _resolve_env_first("TOGGLE_SEGMENTS_CACHE_DIR")
+                    ),
+                    poll_interval_seconds=(
+                        segments_poll_interval_seconds
+                        if segments_poll_interval_seconds is not None
+                        else DEFAULT_SEGMENT_POLL_INTERVAL_SECONDS
+                    ),
+                    enable_sse=segments_sse_enabled,
+                    metrics=self.metrics,
+                )
+
         if kill_off:
             self._set_state(State.OFF)
             return
@@ -217,6 +251,7 @@ class ToggleProvider:
                 initial_flags=static_flags,
                 metrics=self.metrics,
                 watcher=self.watcher,
+                segment_replica=self._segment_replica,
             )
             self._local = local
             self._active = local
@@ -261,6 +296,9 @@ class ToggleProvider:
             self._set_state(State.ON)
             return
 
+        if self._segment_replica is not None:
+            self._segment_replica.start(bootstrap_timeout_seconds=eff_bootstrap_timeout)
+
         local = LocalRuleEvaluator(
             initial_flags=static_flags,
             endpoint=eff_endpoint,
@@ -268,6 +306,7 @@ class ToggleProvider:
             poll_interval_seconds=eff_poll,
             metrics=self.metrics,
             watcher=self.watcher,
+            segment_replica=self._segment_replica,
         )
         self._local = local
         try:
@@ -301,6 +340,16 @@ class ToggleProvider:
     @property
     def enabled(self) -> bool:
         return self.state == State.ON
+
+    @property
+    def segment_replica(self) -> SegmentReplica | None:
+        return self._segment_replica
+
+    @property
+    def big_segments_status(self) -> str:
+        if self._segment_replica is None:
+            return BIG_SEGMENTS_STATUS_NOT_CONFIGURED
+        return self._segment_replica.get_status()[1]
 
     def mark_misconfigured(self) -> None:
         self._set_state(State.MISCONFIGURED)
@@ -362,8 +411,6 @@ class ToggleProvider:
             self.watcher.flush()
 
     def shutdown(self) -> None:
-        # Serialize background thread teardown with _recover() using _lifecycle_lock (NOT _lock)
-        # so concurrent flag evaluations never block on thread joins or synchronous HTTP flushes.
         with self._lifecycle_lock:
             with self._lock:
                 self._shutdown = True
@@ -376,6 +423,10 @@ class ToggleProvider:
             self.watcher.stop()
             local = self._local
             self._local = None
+            seg = self._segment_replica
+            self._segment_replica = None
+        if seg is not None:
+            seg.stop()
         if local is not None:
             local.shutdown()
         if self.enabled and self.watcher.can_flush() and self.watcher.has_pending():
@@ -398,6 +449,14 @@ class ToggleClient:
     @property
     def enabled(self) -> bool:
         return self.provider.enabled
+
+    @property
+    def segment_replica(self) -> SegmentReplica | None:
+        return self.provider.segment_replica
+
+    @property
+    def big_segments_status(self) -> str:
+        return self.provider.big_segments_status
 
     def _resolve_context(self, scope: Scope | Mapping[str, Any] | None) -> dict[str, Any]:
         if scope is None:
@@ -459,7 +518,7 @@ class ToggleClient:
         self, flag_key: str, default_value: Any, scope: Scope | Mapping[str, Any] | None = None
     ) -> EvaluationDetails:
         return self.provider.evaluate(
-            flag_key, default_value, self._resolve_context(scope), expected_type=object
+            flag_key, default_value, self._resolve_context(scope), expected_type=(dict, list)
         )
 
     def get_object_value(
@@ -518,6 +577,22 @@ def shutdown() -> None:
             _DEFAULT_CLIENT = None
 
 
+_BIG_SEGMENTS_STATUS_RANK = {
+    "STORE_ERROR": 4,
+    "BIG_SEGMENT_STALE": 3,
+    "HEALTHY": 2,
+    "NOT_CONFIGURED": 1,
+}
+
+
+def _merge_big_segments_status(cur: str | None, nxt: str | None) -> str | None:
+    if nxt is None:
+        return cur
+    if cur is None or _BIG_SEGMENTS_STATUS_RANK.get(nxt, 0) > _BIG_SEGMENTS_STATUS_RANK.get(cur, 0):
+        return nxt
+    return cur
+
+
 def snapshot(
     scope: Scope | Mapping[str, Any],
     allow_list: Mapping[str, bool],
@@ -527,23 +602,28 @@ def snapshot(
 ) -> tuple[dict[str, Any], str, dict[str, str]]:
     """Evaluate a browser boolean allow-list and return (body, etag, headers).
 
-    Conforms to Blueprint §12.4 GET /v1/flags snapshot contract.
+    Conforms to Blueprint §12.4 / ADR-0013 GET /v1/flags snapshot contract.
     """
     active_client = client or get_client()
     enabled = active_client.enabled
     flags_map: dict[str, bool] = {}
+    big_seg_status: str | None = None
     for key in sorted(allow_list.keys()):
         default_val = bool(allow_list[key])
         if not enabled:
             flags_map[key] = default_val
         else:
-            flags_map[key] = active_client.get_boolean_value(key, default_val, scope)
+            details = active_client.get_boolean_details(key, default_val, scope)
+            flags_map[key] = bool(details.value)
+            big_seg_status = _merge_big_segments_status(big_seg_status, details.big_segments_status)
 
     body: dict[str, Any] = {
         "enabled": enabled,
         "flags": flags_map,
         "pollAfterSeconds": poll_after_seconds,
     }
+    if big_seg_status is not None:
+        body["bigSegmentsStatus"] = big_seg_status
     canonical = json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
     etag = f'"{hashlib.sha256(canonical).hexdigest()[:32]}"'
     headers = {
@@ -554,3 +634,90 @@ def snapshot(
         VERSION_HEADER: VERSION,
     }
     return body, etag, headers
+
+
+def bff_snapshot(
+    scope: Scope | Mapping[str, Any],
+    allow_list: Mapping[str, Any],
+    *,
+    client: ToggleClient | None = None,
+    poll_after_seconds: int = 30,
+) -> tuple[dict[str, Any], str, dict[str, str]]:
+    """Evaluate a multi-type BFF `/v1/flags` snapshot (`ADR-0013`) supporting
+    boolean, string, integer, float, and JSON object/list flags plus `bigSegmentsStatus`.
+    """
+    active_client = client or get_client()
+    enabled = active_client.enabled
+    flags_map: dict[str, Any] = {}
+    big_seg_status: str | None = None
+
+    for key in sorted(allow_list.keys()):
+        default_val = allow_list[key]
+        if not enabled:
+            flags_map[key] = default_val
+            continue
+        if isinstance(default_val, bool):
+            details = active_client.get_boolean_details(key, default_val, scope)
+        elif isinstance(default_val, str):
+            details = active_client.get_string_details(key, default_val, scope)
+        elif isinstance(default_val, int):
+            details = active_client.get_integer_details(key, default_val, scope)
+        elif isinstance(default_val, float):
+            details = active_client.get_float_details(key, default_val, scope)
+        else:
+            details = active_client.get_object_details(key, default_val, scope)
+        flags_map[key] = details.value
+        big_seg_status = _merge_big_segments_status(big_seg_status, details.big_segments_status)
+
+    body: dict[str, Any] = {
+        "enabled": enabled,
+        "flags": flags_map,
+        "pollAfterSeconds": poll_after_seconds,
+    }
+    if big_seg_status is not None:
+        body["bigSegmentsStatus"] = big_seg_status
+    canonical = json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    etag = f'"{hashlib.sha256(canonical).hexdigest()[:32]}"'
+    headers = {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "private, no-cache",
+        "Vary": "Authorization",
+        "ETag": etag,
+        VERSION_HEADER: VERSION,
+    }
+    return body, etag, headers
+
+
+def create_wsgi_bff_snapshot_app(
+    *,
+    allow_list: Mapping[str, Any],
+    get_scope: Callable[[Mapping[str, Any]], Scope | Mapping[str, Any] | None],
+    client: ToggleClient | None = None,
+    poll_after_seconds: int = 30,
+) -> Callable[[Mapping[str, Any], Callable[..., Any]], list[bytes]]:
+    """Create a stdlib WSGI handler serving ADR-0013 GET /v1/flags snapshots with ETag/304."""
+
+    def _app(environ: Mapping[str, Any], start_response: Callable[..., Any]) -> list[bytes]:
+        method = str(environ.get("REQUEST_METHOD", "GET")).upper()
+        if method not in ("GET", "HEAD"):
+            start_response("405 Method Not Allowed", [(VERSION_HEADER, VERSION)])
+            return [b"Method Not Allowed"]
+
+        scope = get_scope(environ)
+        if scope is None:
+            start_response("401 Unauthorized", [(VERSION_HEADER, VERSION)])
+            return [b"Unauthorized"]
+
+        body, etag, headers = bff_snapshot(
+            scope, allow_list, client=client, poll_after_seconds=poll_after_seconds
+        )
+        inm = str(environ.get("HTTP_IF_NONE_MATCH", "")).strip()
+        if inm and (inm == "*" or etag in [p.strip().removeprefix("W/") for p in inm.split(",")]):
+            start_response("304 Not Modified", list(headers.items()))
+            return []
+
+        raw = json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        start_response("200 OK", list(headers.items()))
+        return [] if method == "HEAD" else [raw]
+
+    return _app

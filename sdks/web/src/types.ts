@@ -1,8 +1,15 @@
+// SPDX-License-Identifier: MIT
 export type FlagValue = boolean | string | number | Record<string, unknown> | unknown[];
 
 export type ToggleProviderState = "off" | "on" | "degraded" | "misconfigured";
 
 export type RefreshMode = "snapshot" | "ofrep";
+
+export type BigSegmentsStatus =
+  | "HEALTHY"
+  | "BIG_SEGMENT_STALE"
+  | "STORE_ERROR"
+  | "NOT_CONFIGURED";
 
 export type EvaluationReason =
   | "STATIC"
@@ -27,6 +34,7 @@ export interface FlagSnapshot {
   readonly pollAfterSeconds?: number;
   readonly etag?: string;
   readonly version?: string;
+  readonly bigSegmentsStatus?: BigSegmentsStatus;
 }
 
 export interface EvaluationResult<T extends FlagValue> {
@@ -36,6 +44,7 @@ export interface EvaluationResult<T extends FlagValue> {
   readonly reason: EvaluationReason;
   readonly errorType: string;
   readonly version: string;
+  readonly bigSegmentsStatus?: BigSegmentsStatus;
 }
 
 export interface ToggleAppConfig {
@@ -76,4 +85,16 @@ export interface EventSourceLike {
 
 export function assertNever(value: never): never {
   throw new Error(`Unhandled discriminated union variant: ${String(value)}`);
+}
+
+export function parseBigSegmentsStatus(raw: unknown): BigSegmentsStatus | undefined {
+  switch (raw) {
+    case "HEALTHY":
+    case "BIG_SEGMENT_STALE":
+    case "STORE_ERROR":
+    case "NOT_CONFIGURED":
+      return raw;
+    default:
+      return undefined;
+  }
 }

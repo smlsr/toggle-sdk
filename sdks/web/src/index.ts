@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 export {
   ToggleWebClient,
   getDefaultWebClient,
@@ -11,9 +12,18 @@ export {
   METRIC_FLAG_MISSES,
   METRIC_FLAG_QUERIES,
   METRIC_PROVIDER_STATE,
+  METRIC_SEGMENTS_SPOOF_STRIPPED,
   ToggleWebMetrics,
   type RecordedWebMetricEvent,
 } from "./otel.js";
+export {
+  RESERVED_CURRENT_DATETIME,
+  RESERVED_TOGGLE_KEY,
+  RESERVED_TOGGLE_PREFIX,
+  isReservedContextKey,
+  sanitizeEvaluationContext,
+  type SanitizeResult,
+} from "./sanitize.js";
 export {
   DEFAULT_MAX_WATCHER_UNKNOWN_KEYS,
   DEFAULT_WATCHER_FLUSH_INTERVAL_MS,
@@ -30,6 +40,7 @@ export {
 export {
   ToggleFlagsProvider,
   ToggleProvider,
+  useBigSegmentsStatus,
   useBooleanFlag,
   useNumberFlag,
   useObjectFlag,
@@ -41,6 +52,8 @@ export {
 } from "./react.js";
 export {
   assertNever,
+  parseBigSegmentsStatus,
+  type BigSegmentsStatus,
   type EvaluationReason,
   type EvaluationResult,
   type EventSourceLike,

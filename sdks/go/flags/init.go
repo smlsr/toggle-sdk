@@ -34,6 +34,11 @@ type initConfig struct {
 	watcherFlushInterval time.Duration
 	watcherEnabled       *bool
 	offline              bool
+	segmentsEndpoint     string
+	segmentsCacheDir     string
+	segmentsPollInterval time.Duration
+	segmentsEnableSSE    *bool
+	segmentReplica       *SegmentReplica
 }
 
 // Option customizes flags.Init behavior.
@@ -136,6 +141,31 @@ func WithOffline(offline bool) Option {
 	return func(c *initConfig) { c.offline = offline }
 }
 
+// WithSegmentsEndpoint configures the base Toggle relay/control-plane URL for Big Segment replica sync.
+func WithSegmentsEndpoint(endpoint string) Option {
+	return func(c *initConfig) { c.segmentsEndpoint = endpoint }
+}
+
+// WithSegmentsCacheDir enables L2 on-disk Big Segment snapshot persistence for cold-start resilience.
+func WithSegmentsCacheDir(dir string) Option {
+	return func(c *initConfig) { c.segmentsCacheDir = dir }
+}
+
+// WithSegmentPollInterval sets the Big Segment ETag polling fallback interval (default 30s).
+func WithSegmentPollInterval(d time.Duration) Option {
+	return func(c *initConfig) { c.segmentsPollInterval = d }
+}
+
+// WithSegmentsSSE enables or disables the /relay/v1/segments/stream SSE invalidation listener.
+func WithSegmentsSSE(enabled bool) Option {
+	return func(c *initConfig) { c.segmentsEnableSSE = &enabled }
+}
+
+// WithSegmentReplica supplies a pre-configured or statically seeded SegmentReplica for ModeLocal.
+func WithSegmentReplica(replica *SegmentReplica) Option {
+	return func(c *initConfig) { c.segmentReplica = replica }
+}
+
 var globalState atomic.Value
 
 func init() {
@@ -173,6 +203,29 @@ type Runtime struct {
 	cancel     context.CancelFunc
 	wg         sync.WaitGroup
 	localProv  *LocalProvider
+	segReplica *SegmentReplica
+}
+
+// SegmentReplica returns the runtime's Big Segment replica, if configured.
+func (r *Runtime) SegmentReplica() *SegmentReplica {
+	if r == nil {
+		return nil
+	}
+	return r.segReplica
+}
+
+// EvaluateBFFSnapshot evaluates an ADR-0013 /v1/flags browser snapshot payload for evalCtx.
+func (r *Runtime) EvaluateBFFSnapshot(
+	ctx context.Context,
+	evalCtx openfeature.EvaluationContext,
+	allowList AllowList,
+	opts ...SnapshotOption,
+) SnapshotResponse {
+	if r == nil {
+		return EvaluateBFFSnapshot(ctx, nil, evalCtx, allowList, opts...)
+	}
+	allOpts := append([]SnapshotOption{WithSnapshotEnabledFunc(r.Enabled)}, opts...)
+	return EvaluateBFFSnapshot(ctx, r.client, evalCtx, allowList, allOpts...)
 }
 
 // Watcher returns the runtime's bounded Watcher telemetry reporter.
@@ -247,6 +300,8 @@ func (r *Runtime) Shutdown(ctx context.Context) error {
 		}
 		if r.localProv != nil {
 			r.localProv.Shutdown()
+		} else if r.segReplica != nil {
+			r.segReplica.Stop()
 		}
 	})
 	return nil
@@ -279,6 +334,9 @@ func InitRuntime(ctx context.Context, app string, opts ...Option) *Runtime {
 		domain:               strings.TrimSpace(app),
 		watcherEndpoint:      resolveEnvFirst("TOGGLE_WATCHER_ENDPOINT", "TOGGLE_INGEST_URL"),
 		watcherFlushInterval: parseDurationMsEnv("TOGGLE_WATCHER_FLUSH_INTERVAL_MS", DefaultWatcherFlushInterval),
+		segmentsEndpoint:     resolveEnvFirst("TOGGLE_SEGMENTS_URL", "TOGGLE_SEGMENTS_ENDPOINT"),
+		segmentsCacheDir:     strings.TrimSpace(os.Getenv("TOGGLE_SEGMENTS_CACHE_DIR")),
+		segmentsPollInterval: parseDurationMsEnv("TOGGLE_SEGMENTS_POLL_INTERVAL_MS", defaultSegmentPollInterval),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -331,10 +389,12 @@ func InitRuntime(ctx context.Context, app string, opts ...Option) *Runtime {
 			Offline:     true,
 		})
 		rt.watcher = wt
+		rt.segReplica = cfg.segmentReplica
 		lp := NewLocalProvider(LocalProviderConfig{
 			InitialFlags: cfg.staticFlags,
 			Metrics:      metrics,
 			Watcher:      wt,
+			Segments:     cfg.segmentReplica,
 			Logger:       cfg.logger,
 		})
 		rt.localProv = lp
@@ -438,6 +498,20 @@ func InitRuntime(ctx context.Context, app string, opts ...Option) *Runtime {
 		return rt
 
 	default:
+		segReplica := cfg.segmentReplica
+		if segReplica == nil && !cfg.offline && !isDisabledValue(cfg.segmentsEndpoint) {
+			segReplica = NewSegmentReplica(SegmentReplicaConfig{
+				Endpoint:     cfg.segmentsEndpoint,
+				APIKey:       cfg.apiKey,
+				HTTPClient:   cfg.httpClient,
+				CacheDir:     cfg.segmentsCacheDir,
+				PollInterval: cfg.segmentsPollInterval,
+				EnableSSE:    cfg.segmentsEnableSSE,
+				Metrics:      metrics,
+				Logger:       cfg.logger,
+			})
+		}
+		rt.segReplica = segReplica
 		lp := NewLocalProvider(LocalProviderConfig{
 			InitialFlags: cfg.staticFlags,
 			Endpoint:     cfg.endpoint,
@@ -446,6 +520,7 @@ func InitRuntime(ctx context.Context, app string, opts ...Option) *Runtime {
 			PollInterval: cfg.pollInterval,
 			Metrics:      metrics,
 			Watcher:      wt,
+			Segments:     segReplica,
 			Logger:       cfg.logger,
 		})
 		rt.localProv = lp
@@ -462,10 +537,23 @@ func InitRuntime(ctx context.Context, app string, opts ...Option) *Runtime {
 					return nil, err
 				}
 				lp.StartPolling(bgCtx)
+				if segReplica != nil {
+					_ = segReplica.Sync(tryCtx)
+					segReplica.Start(bgCtx)
+				}
 				wt.Start(bgCtx)
 				return lp, nil
 			})
 			return rt
+		}
+		if segReplica != nil {
+			if err := segReplica.Sync(bootCtx); err != nil {
+				cfg.logger.Warn("toggle Big Segment initial sync failed; continuing with L2/fail-closed behavior",
+					"app", app,
+					"error", err.Error(),
+				)
+			}
+			segReplica.Start(bgCtx)
 		}
 		lp.StartPolling(bgCtx)
 		wt.Start(bgCtx)

@@ -1,0 +1,12 @@
+[project]
+name = "toggle-examples-python"
+version = "1.0.0"
+description = "Comprehensive runnable examples for the Toggle Python SDK (ttec-toggle)"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    "ttec-toggle",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["."]

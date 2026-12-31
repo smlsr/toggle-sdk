@@ -1,0 +1,17 @@
+project: hos
+manifest: flags.yaml
+segments:
+  - vip-enterprise-tenants
+  - sanctioned-holdout
+  - beta-voice-pilots
+policy:
+  staleDays: 90
+  checkReservedContext: true
+  requireEnablementLink: true
+  requireRemovalLink: true
+  keySchemes:
+    - jira
+    - ops
+exclude:
+  - "tests/**"
+  - "node_modules/**"

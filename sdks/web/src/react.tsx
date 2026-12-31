@@ -9,6 +9,7 @@ import {
 } from "react";
 import { ToggleWebClient } from "./client.js";
 import type {
+  BigSegmentsStatus,
   EvaluationResult,
   ToggleProviderState,
   ToggleWebClientOptions,
@@ -114,6 +115,13 @@ export function useToggleState(): ToggleProviderState {
   const rev = useClientRevision(client);
   void rev;
   return client.getState();
+}
+
+export function useBigSegmentsStatus(): BigSegmentsStatus {
+  const client = useRequiredClient();
+  const rev = useClientRevision(client);
+  void rev;
+  return client.getBigSegmentsStatus();
 }
 
 export function useToggleRefresh(): () => Promise<void> {

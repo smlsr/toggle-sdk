@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 import yaml
 
-from .models import FlagLink, FlagRecord
+from .models import FlagLink, FlagRecord, SegmentRecord
 
 
 def normalize_flag_record(raw: dict[str, Any], key_override: str | None = None) -> FlagRecord:
@@ -95,6 +95,15 @@ def normalize_flag_record(raw: dict[str, Any], key_override: str | None = None) 
     raw_tags = raw.get("tags") or []
     tags = tuple(str(t).strip().lower() for t in raw_tags) if isinstance(raw_tags, list) else ()
 
+    raw_segments = raw.get("segments") or []
+    if isinstance(raw_segments, str):
+        raw_segments = [raw_segments]
+    segments = (
+        tuple(str(s).strip() for s in raw_segments if str(s).strip())
+        if isinstance(raw_segments, list)
+        else ()
+    )
+
     return FlagRecord(
         key=key,
         name=str(raw.get("name") or ""),
@@ -124,6 +133,7 @@ def normalize_flag_record(raw: dict[str, Any], key_override: str | None = None) 
         owner=str(raw.get("owner") or ""),
         tags=tags,
         links=tuple(links),
+        segments=segments,
     )
 
 
@@ -198,6 +208,61 @@ def load_manifest_file(path: str | Path) -> dict[str, FlagRecord]:
         return records
 
     raise ValueError(f"Unsupported manifest structure in {file_path}")
+
+
+def load_manifest_segments(path: str | Path) -> dict[str, SegmentRecord]:
+    """Load optional top-level `segments` declarations from a YAML/JSON flag manifest."""
+    file_path = Path(path)
+    if not file_path.is_file():
+        return {}
+    raw_text = file_path.read_text(encoding="utf-8")
+    data = json.loads(raw_text) if file_path.suffix.lower() == ".json" else yaml.safe_load(raw_text)
+    if not isinstance(data, dict):
+        return {}
+    seg_section = data.get("segments")
+    out: dict[str, SegmentRecord] = {}
+    if isinstance(seg_section, list):
+        for entry in seg_section:
+            if isinstance(entry, str) and entry.strip():
+                key = entry.strip()
+                out[key] = SegmentRecord(key=key)
+            elif isinstance(entry, dict):
+                key = str(entry.get("key") or entry.get("segmentKey") or "").strip()
+                if not key:
+                    continue
+                attrs = tuple(
+                    str(a).strip()
+                    for a in (entry.get("subjectAttributes") or entry.get("subject_attributes") or [])
+                    if str(a).strip()
+                )
+                out[key] = SegmentRecord(
+                    key=key,
+                    tier=str(entry.get("tier") or "standard").strip().lower(),
+                    slot=str(entry.get("slot") or "").strip(),
+                    subject_attributes=attrs,
+                    status=str(entry.get("status") or "active").strip().lower(),
+                )
+    elif isinstance(seg_section, dict):
+        for k, entry in seg_section.items():
+            key = str(k).strip()
+            if not key:
+                continue
+            if isinstance(entry, dict):
+                attrs = tuple(
+                    str(a).strip()
+                    for a in (entry.get("subjectAttributes") or entry.get("subject_attributes") or [])
+                    if str(a).strip()
+                )
+                out[key] = SegmentRecord(
+                    key=key,
+                    tier=str(entry.get("tier") or "standard").strip().lower(),
+                    slot=str(entry.get("slot") or "").strip(),
+                    subject_attributes=attrs,
+                    status=str(entry.get("status") or "active").strip().lower(),
+                )
+            else:
+                out[key] = SegmentRecord(key=key)
+    return out
 
 
 def load_registry_file(path: str | Path) -> dict[str, Any]:

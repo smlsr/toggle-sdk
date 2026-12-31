@@ -107,7 +107,11 @@ func (p *OFREPProvider) EvaluateBulk(ctx context.Context, flatCtx openfeature.Fl
 	if isDisabledValue(p.baseURL) {
 		return map[string]ofrepEvalResponse{}, nil
 	}
-	payload, err := json.Marshal(ofrepEvalRequest{Context: flatCtx})
+	cleanCtx, stripped := SanitizeEvaluationContext(flatCtx)
+	if stripped > 0 && p.metrics != nil {
+		p.metrics.RecordSpoofStripped(ctx, "sdk", int64(stripped))
+	}
+	payload, err := json.Marshal(ofrepEvalRequest{Context: cleanCtx})
 	if err != nil {
 		return nil, err
 	}
@@ -144,6 +148,7 @@ func (p *OFREPProvider) BooleanEvaluation(ctx context.Context, flagKey string, d
 		detail = openfeature.ProviderResolutionDetail{
 			ResolutionError: openfeature.NewTypeMismatchResolutionError(fmt.Sprintf("ofrep flag %q returned %T", flagKey, val)),
 			Reason:          openfeature.ErrorReason,
+			FlagMetadata:    detail.FlagMetadata,
 		}
 		b = defaultValue
 	}
@@ -159,6 +164,7 @@ func (p *OFREPProvider) StringEvaluation(ctx context.Context, flagKey string, de
 		detail = openfeature.ProviderResolutionDetail{
 			ResolutionError: openfeature.NewTypeMismatchResolutionError(fmt.Sprintf("ofrep flag %q returned %T", flagKey, val)),
 			Reason:          openfeature.ErrorReason,
+			FlagMetadata:    detail.FlagMetadata,
 		}
 		s = defaultValue
 	}
@@ -174,6 +180,7 @@ func (p *OFREPProvider) FloatEvaluation(ctx context.Context, flagKey string, def
 		detail = openfeature.ProviderResolutionDetail{
 			ResolutionError: openfeature.NewTypeMismatchResolutionError(fmt.Sprintf("ofrep flag %q returned %T", flagKey, val)),
 			Reason:          openfeature.ErrorReason,
+			FlagMetadata:    detail.FlagMetadata,
 		}
 		f = defaultValue
 	}
@@ -189,6 +196,7 @@ func (p *OFREPProvider) IntEvaluation(ctx context.Context, flagKey string, defau
 		detail = openfeature.ProviderResolutionDetail{
 			ResolutionError: openfeature.NewTypeMismatchResolutionError(fmt.Sprintf("ofrep flag %q returned %T", flagKey, val)),
 			Reason:          openfeature.ErrorReason,
+			FlagMetadata:    detail.FlagMetadata,
 		}
 		n = defaultValue
 	}
@@ -209,7 +217,11 @@ func (p *OFREPProvider) evaluateSingle(ctx context.Context, flagKey, valueKind s
 			Reason: openfeature.DefaultReason,
 		}
 	}
-	targetingKey, _ := flatCtx[openfeature.TargetingKey].(string)
+	cleanCtx, stripped := SanitizeEvaluationContext(flatCtx)
+	if stripped > 0 && p.metrics != nil {
+		p.metrics.RecordSpoofStripped(ctx, "sdk", int64(stripped))
+	}
+	targetingKey, _ := cleanCtx[openfeature.TargetingKey].(string)
 	if strings.TrimSpace(targetingKey) == "" {
 		return defaultValue, openfeature.ProviderResolutionDetail{
 			ResolutionError: openfeature.NewTargetingKeyMissingResolutionError("targetingKey is required"),
@@ -217,7 +229,7 @@ func (p *OFREPProvider) evaluateSingle(ctx context.Context, flagKey, valueKind s
 		}
 	}
 
-	payload, err := json.Marshal(ofrepEvalRequest{Context: flatCtx})
+	payload, err := json.Marshal(ofrepEvalRequest{Context: cleanCtx})
 	if err != nil {
 		return defaultValue, openfeature.ProviderResolutionDetail{
 			ResolutionError: openfeature.NewParseErrorResolutionError(err.Error()),
@@ -279,6 +291,11 @@ func (p *OFREPProvider) evaluateSingle(ctx context.Context, flagKey, valueKind s
 	meta := openfeature.FlagMetadata{}
 	for k, v := range parsed.Metadata {
 		meta[k] = v
+	}
+	if _, exists := meta[BigSegmentsMetadataKey]; !exists {
+		if alias, ok := meta["toggleBigSegmentsStatus"].(string); ok && alias != "" {
+			meta[BigSegmentsMetadataKey] = alias
+		}
 	}
 	reason := openfeature.Reason(parsed.Reason)
 	if reason == "" {

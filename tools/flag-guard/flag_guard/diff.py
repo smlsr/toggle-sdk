@@ -6,7 +6,7 @@ import os
 import re
 import subprocess
 
-from .models import CodeReference, UnscannableCall
+from .models import CodeReference, ReservedContextViolation, UnscannableCall
 from .scanner import (
     ALL_EXTS,
     CODE_EXTS,
@@ -14,6 +14,7 @@ from .scanner import (
     is_test_file,
     keys_in,
     scan_go_source,
+    scan_reserved_context_keys,
     scan_ts_source,
     scan_yaml_source,
     _scan_python_regex,
@@ -150,3 +151,97 @@ def added_keys(base: str, cwd: str | None = None) -> dict[str, list[str]]:
             for key in keys_in(line[1:]):
                 keys.setdefault(key, []).append(path)
     return keys
+
+
+def added_reserved_context_violations(
+    base: str,
+    cwd: str | None = None,
+    exclude_patterns: list[str] | None = None,
+) -> list[ReservedContextViolation]:
+    """Return ADR-0030 reserved context key violations introduced in added lines of base...HEAD."""
+    proc = subprocess.run(
+        ["git", "diff", "--unified=0", f"{base}...HEAD"],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        msg = proc.stderr.strip().splitlines()[0] if proc.stderr.strip() else "git diff failed"
+        raise RuntimeError(msg)
+
+    excludes = exclude_patterns or []
+    added_by_file: dict[str, tuple[str, dict[int, str]]] = {}
+    current_path = ""
+    current_line = 0
+
+    for line in proc.stdout.splitlines():
+        if line.startswith("+++ b/"):
+            current_path = line[6:]
+            continue
+        if line.startswith("@@ "):
+            hm = HUNK_RE.match(line)
+            if hm:
+                current_line = int(hm.group(1))
+            continue
+        if line.startswith("+") and not line.startswith("+++"):
+            line_no = max(current_line, 1)
+            current_line += 1
+            if not current_path or not current_path.endswith(CODE_EXTS):
+                continue
+            if is_test_file(current_path) or _matches_exclude(current_path, excludes):
+                continue
+            lower = current_path.lower()
+            if lower.endswith(".go"):
+                lang = "go"
+            elif lower.endswith(".py"):
+                lang = "python"
+            else:
+                lang = "typescript"
+            entry = added_by_file.setdefault(current_path, (lang, {}))
+            entry[1][line_no] = line[1:]
+
+    violations: list[ReservedContextViolation] = []
+    base_dir = cwd or os.getcwd()
+    for rel_path, (lang, added_lines) in added_by_file.items():
+        full_text: str | None = None
+        # Prefer committed HEAD blob so subdirectory cwd or uncommitted edits never shift lines.
+        show_proc = subprocess.run(
+            ["git", "show", f"HEAD:{rel_path}"],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="ignore",
+            check=False,
+        )
+        if show_proc.returncode == 0:
+            full_text = show_proc.stdout
+        else:
+            abs_path = os.path.join(base_dir, rel_path)
+            if os.path.isfile(abs_path):
+                try:
+                    with open(abs_path, "r", encoding="utf-8", errors="ignore") as fh:
+                        full_text = fh.read()
+                except OSError:
+                    full_text = None
+        if full_text is not None:
+            for v in scan_reserved_context_keys(full_text, rel_path, lang):
+                if v.line in added_lines or (
+                    v.block_start_line is not None and v.block_start_line in added_lines
+                ):
+                    violations.append(v)
+        else:
+            for line_no, text_line in sorted(added_lines.items()):
+                for v in scan_reserved_context_keys(text_line, rel_path, lang):
+                    violations.append(
+                        ReservedContextViolation(
+                            path=rel_path,
+                            line=line_no,
+                            language=lang,
+                            key=v.key,
+                            expression=v.expression,
+                        )
+                    )
+
+    return violations

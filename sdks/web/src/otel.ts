@@ -7,6 +7,7 @@ export const METRIC_EVALUATION_DURATION = "toggle.sdk.evaluation.duration";
 export const METRIC_PROVIDER_STATE = "toggle.sdk.provider.state";
 export const METRIC_FLAG_QUERIES = "toggle.sdk.flag.queries";
 export const METRIC_FLAG_MISSES = "toggle.sdk.flag.misses";
+export const METRIC_SEGMENTS_SPOOF_STRIPPED = "toggle.segments.spoof.stripped";
 
 export interface RecordedWebMetricEvent {
   readonly flagKey: string;
@@ -25,10 +26,12 @@ export class ToggleWebMetrics {
   private readonly duration: Histogram;
   private readonly flagQueries: Counter;
   private readonly flagMisses: Counter;
+  private readonly spoofStripped: Counter;
   private readonly otlpEndpoint: string | undefined;
   private readonly fetchImpl: typeof fetch | undefined;
   private readonly recentEvents: RecordedWebMetricEvent[] = [];
   private stateCode = 0;
+  private spoofStrippedTotal = 0;
 
   constructor(options: {
     flagSet: string;
@@ -56,6 +59,10 @@ export class ToggleWebMetrics {
     this.flagMisses = meter.createCounter(METRIC_FLAG_MISSES, {
       description: "Total unprovisioned or type-mismatched browser flag misses",
       unit: "{miss}",
+    });
+    this.spoofStripped = meter.createCounter(METRIC_SEGMENTS_SPOOF_STRIPPED, {
+      description: "Total reserved toggle.* or currentDateTime keys stripped from browser OFREP contexts",
+      unit: "{key}",
     });
     const stateGauge = meter.createObservableGauge(METRIC_PROVIDER_STATE, {
       description: "Current Toggle Web SDK state (0=off, 1=on, 2=degraded, 3=misconfigured)",
@@ -135,6 +142,22 @@ export class ToggleWebMetrics {
       }
       this.flagMisses.add(1, mAttrs);
     }
+  }
+
+  public recordSpoofStripped(count = 1, entry = "sdk"): void {
+    if (count <= 0) {
+      return;
+    }
+    this.spoofStrippedTotal += count;
+    this.spoofStripped.add(count, {
+      entry: entry || "sdk",
+      "feature_flag.set.id": this.flagSet,
+      "toggle.sdk.version": VERSION,
+    });
+  }
+
+  public getSpoofStrippedCount(): number {
+    return this.spoofStrippedTotal;
   }
 
   public getRecordedEvents(): readonly RecordedWebMetricEvent[] {
