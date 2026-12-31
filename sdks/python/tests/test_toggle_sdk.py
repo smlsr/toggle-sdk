@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.server
 import json
 import logging
+import os
 import threading
 import time
 from typing import Any
@@ -89,7 +90,11 @@ SAMPLE_FLAGS: dict[str, dict[str, Any]] = {
 
 def test_version_standard() -> None:
     assert validate_version(VERSION)
-    assert VERSION.startswith("1.0.0.1.")
+    env_ver = os.environ.get("TOGGLE_VERSION", "").strip().lower()
+    if env_ver and validate_version(env_ver):
+        assert VERSION == env_ver
+    else:
+        assert VERSION.startswith("1.0.0.")
     assert not validate_version("1.0.0")
     assert not validate_version("1.0.0.1.INVALID")
 

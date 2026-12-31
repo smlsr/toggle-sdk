@@ -1,55 +1,55 @@
 {
-  "version": "1.0.0.4.8144e26",
-  "base": "1.0.0.4",
-  "git_hash": "8144e26",
+  "version": "1.0.0.5.3e045d5",
+  "base": "1.0.0.5",
+  "git_hash": "3e045d5",
   "license": "MIT",
-  "sourceContentSha256": "f03628de97cd3305e0bac4df66ec50b6999d5c9ed23db382d93649b235a95132",
+  "sourceContentSha256": "377f804c52fc28e09d2881d3f417bbf7798b6d593e61edb67b07b30824e69232",
   "target_repo": "smlsr/toggle-sdk",
   "tags": {
-    "semver": "v1.0.4",
-    "full": "v1.0.0.4.8144e26",
-    "go_sdk": "sdks/go/v1.0.4",
+    "semver": "v1.0.5",
+    "full": "v1.0.0.5.3e045d5",
+    "go_sdk": "sdks/go/v1.0.5",
     "major": "v1"
   },
-  "built_at": "2026-12-30T23:48:15Z",
+  "built_at": "2026-12-31T01:20:21Z",
   "packages": {
     "go": {
       "module": "github.com/smlsr/toggle-sdk/sdks/go",
-      "version": "v1.0.4",
-      "tag": "sdks/go/v1.0.4",
-      "install": "go get github.com/smlsr/toggle-sdk/sdks/go@v1.0.4"
+      "version": "v1.0.5",
+      "tag": "sdks/go/v1.0.5",
+      "install": "go get github.com/smlsr/toggle-sdk/sdks/go@v1.0.5"
     },
     "web": {
       "name": "@ttec/toggle-web",
-      "version": "1.0.4",
-      "file": "ttec-toggle-web-1.0.4.tgz",
-      "sha256": "408a052c83480e797ead1ef2d6f52987c95d67f8070fbe2b8d9f6f91c3b114f4",
-      "raw_url": "https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.4/packages/ttec-toggle-web-1.0.4.tgz",
-      "release_url": "https://github.com/smlsr/toggle-sdk/releases/download/v1.0.4/ttec-toggle-web-1.0.4.tgz"
+      "version": "1.0.5",
+      "file": "ttec-toggle-web-1.0.5.tgz",
+      "sha256": "6f24076443f88807469d8ae65bc1c68b19dc0ad0f2ac5d00948a30f7a1a83219",
+      "raw_url": "https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.5/packages/ttec-toggle-web-1.0.5.tgz",
+      "release_url": "https://github.com/smlsr/toggle-sdk/releases/download/v1.0.5/ttec-toggle-web-1.0.5.tgz"
     },
     "node": {
       "name": "@ttec/toggle-node",
-      "version": "1.0.4",
-      "file": "ttec-toggle-node-1.0.4.tgz",
-      "sha256": "bd4b0aebbf653076892b83f7df77de682b27497fda440b0e186f336511a97dd4",
-      "raw_url": "https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.4/packages/ttec-toggle-node-1.0.4.tgz",
-      "release_url": "https://github.com/smlsr/toggle-sdk/releases/download/v1.0.4/ttec-toggle-node-1.0.4.tgz"
+      "version": "1.0.5",
+      "file": "ttec-toggle-node-1.0.5.tgz",
+      "sha256": "c91efed612cec235346e65e1f88d977eceffcb708a12e6edf637a54ba31c96b5",
+      "raw_url": "https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.5/packages/ttec-toggle-node-1.0.5.tgz",
+      "release_url": "https://github.com/smlsr/toggle-sdk/releases/download/v1.0.5/ttec-toggle-node-1.0.5.tgz"
     },
     "python": {
       "name": "ttec-toggle",
-      "version": "1.0.0.4",
-      "file": "ttec_toggle-1.0.0.4-py3-none-any.whl",
-      "sha256": "b35742f589e7b5aa77d1a6afc5ab7d3711f97947f150dd743623e39d13258f41",
-      "raw_url": "https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.4/packages/ttec_toggle-1.0.0.4-py3-none-any.whl",
-      "release_url": "https://github.com/smlsr/toggle-sdk/releases/download/v1.0.4/ttec_toggle-1.0.0.4-py3-none-any.whl"
+      "version": "1.0.0.5",
+      "file": "ttec_toggle-1.0.0.5-py3-none-any.whl",
+      "sha256": "1117e9d86dbfe2bb02164a97591f7571dd6d01b80a5085f7f2b9b2604f00eefb",
+      "raw_url": "https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.5/packages/ttec_toggle-1.0.0.5-py3-none-any.whl",
+      "release_url": "https://github.com/smlsr/toggle-sdk/releases/download/v1.0.5/ttec_toggle-1.0.0.5-py3-none-any.whl"
     },
     "flag_guard": {
       "name": "ttec-toggle-flag-guard",
-      "version": "1.0.0.4",
-      "file": "ttec_toggle_flag_guard-1.0.0.4-py3-none-any.whl",
-      "sha256": "c04792825dc85558954c5f27d0eb327a2fe76d3828fce34ebfbbb7a07a124b9a",
-      "raw_url": "https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.4/packages/ttec_toggle_flag_guard-1.0.0.4-py3-none-any.whl",
-      "release_url": "https://github.com/smlsr/toggle-sdk/releases/download/v1.0.4/ttec_toggle_flag_guard-1.0.0.4-py3-none-any.whl"
+      "version": "1.0.0.5",
+      "file": "ttec_toggle_flag_guard-1.0.0.5-py3-none-any.whl",
+      "sha256": "6d4dda0fc3b7f355499d15c77157701f7b2d0b9b1a41a913d519c8afae07c4e9",
+      "raw_url": "https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.5/packages/ttec_toggle_flag_guard-1.0.0.5-py3-none-any.whl",
+      "release_url": "https://github.com/smlsr/toggle-sdk/releases/download/v1.0.5/ttec_toggle_flag_guard-1.0.0.5-py3-none-any.whl"
     }
   }
 }
