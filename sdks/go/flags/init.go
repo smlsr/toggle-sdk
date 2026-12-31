@@ -2,6 +2,7 @@ package flags
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"os"
@@ -39,6 +40,14 @@ type initConfig struct {
 	segmentsPollInterval time.Duration
 	segmentsEnableSSE    *bool
 	segmentReplica       *SegmentReplica
+	controlPlaneEndpoint string
+}
+
+// WithControlPlaneEndpoint overrides the Toggle control plane base URL used by
+// Runtime.MintDesktopContextToken and Runtime.RevokeDesktopContextToken.
+// When unset, the origin is derived automatically from the configured Toggle endpoint.
+func WithControlPlaneEndpoint(endpoint string) Option {
+	return func(c *initConfig) { c.controlPlaneEndpoint = endpoint }
 }
 
 // Option customizes flags.Init behavior.
@@ -202,8 +211,42 @@ type Runtime struct {
 	cancelOnce sync.Once
 	cancel     context.CancelFunc
 	wg         sync.WaitGroup
-	localProv  *LocalProvider
-	segReplica *SegmentReplica
+	localProv      *LocalProvider
+	segReplica     *SegmentReplica
+	desktopContext *DesktopContextClient
+}
+
+// DesktopContextClient returns the Runtime's server-to-server Mode B desktop context-token
+// HTTP client (authenticated with the runtime's configured tgl_sdk_* key), or nil when offline.
+func (r *Runtime) DesktopContextClient() *DesktopContextClient {
+	if r == nil {
+		return nil
+	}
+	return r.desktopContext
+}
+
+// MintDesktopContextToken mints a short-lived HS256 X-Toggle-Context-Token via Toggle's
+// KMS-backed server-to-server endpoint using the runtime's configured tgl_sdk_* key.
+func (r *Runtime) MintDesktopContextToken(
+	ctx context.Context,
+	req MintDesktopContextTokenRequest,
+) (MintDesktopContextTokenResponse, error) {
+	if r == nil || r.desktopContext == nil {
+		return MintDesktopContextTokenResponse{}, errors.New("toggle runtime desktop context client is not configured")
+	}
+	return r.desktopContext.MintDesktopContextToken(ctx, req)
+}
+
+// RevokeDesktopContextToken revokes a desktop context token (by JTI) and/or all tokens for a
+// subject (by Subject) via Toggle's server-to-server endpoint using the runtime's tgl_sdk_* key.
+func (r *Runtime) RevokeDesktopContextToken(
+	ctx context.Context,
+	req RevokeDesktopContextTokenRequest,
+) (RevokeDesktopContextTokenResponse, error) {
+	if r == nil || r.desktopContext == nil {
+		return RevokeDesktopContextTokenResponse{}, errors.New("toggle runtime desktop context client is not configured")
+	}
+	return r.desktopContext.RevokeDesktopContextToken(ctx, req)
 }
 
 // SegmentReplica returns the runtime's Big Segment replica, if configured.
@@ -337,6 +380,7 @@ func InitRuntime(ctx context.Context, app string, opts ...Option) *Runtime {
 		segmentsEndpoint:     resolveEnvFirst("TOGGLE_SEGMENTS_URL", "TOGGLE_SEGMENTS_ENDPOINT"),
 		segmentsCacheDir:     strings.TrimSpace(os.Getenv("TOGGLE_SEGMENTS_CACHE_DIR")),
 		segmentsPollInterval: parseDurationMsEnv("TOGGLE_SEGMENTS_POLL_INTERVAL_MS", defaultSegmentPollInterval),
+		controlPlaneEndpoint: resolveEnvFirst("TOGGLE_CONTROL_PLANE_URL", "TOGGLE_URL"),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -359,11 +403,24 @@ func InitRuntime(ctx context.Context, app string, opts ...Option) *Runtime {
 	}
 
 	bgCtx, cancel := context.WithCancel(context.Background())
+	cpBase := strings.TrimSpace(cfg.controlPlaneEndpoint)
+	if cpBase == "" {
+		cpBase = DeriveControlPlaneOrigin(cfg.endpoint)
+	}
+	var desktopCtxClient *DesktopContextClient
+	if !cfg.offline && cpBase != "" && !isDisabledValue(cfg.apiKey) {
+		desktopCtxClient = NewDesktopContextClient(DesktopContextClientConfig{
+			BaseURL:    cpBase,
+			APIKey:     cfg.apiKey,
+			HTTPClient: cfg.httpClient,
+		})
+	}
 	rt := &Runtime{
-		domain:  cfg.domain,
-		metrics: metrics,
-		pepper:  cfg.pepper,
-		cancel:  cancel,
+		domain:         cfg.domain,
+		metrics:        metrics,
+		pepper:         cfg.pepper,
+		cancel:         cancel,
+		desktopContext: desktopCtxClient,
 	}
 
 	// Kill switch or explicit offline mode always prevents remote I/O.

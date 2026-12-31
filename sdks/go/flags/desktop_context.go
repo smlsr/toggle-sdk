@@ -2,6 +2,8 @@
 package flags
 
 import (
+	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -10,6 +12,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -288,4 +293,326 @@ func newRandomUUIDv4() (string, error) {
 	out[23] = '-'
 	hex.Encode(out[24:36], b[10:16])
 	return string(out[:]), nil
+}
+
+// DesktopContextClientConfig configures Toggle-managed server-to-server Mode B desktop context
+// token minting and revocation using a single environment-scoped tgl_sdk_<env>_* key.
+type DesktopContextClientConfig struct {
+	// BaseURL is the Toggle control plane origin (e.g. "https://toggle.example.com").
+	// If an OFREP/relay path suffix is present, its scheme+host origin is derived automatically.
+	BaseURL string
+	// APIKey is the environment-scoped Server SDK key (tgl_sdk_<env>_*).
+	APIKey string
+	// HTTPClient is optional; defaults to a client with a 5-second timeout.
+	HTTPClient *http.Client
+}
+
+// DesktopContextClient calls Toggle's server-to-server Mode B desktop context-token endpoints
+// without storing any local HMAC signing secrets in the calling backend (e.g. HumanifyOS core-api).
+type DesktopContextClient struct {
+	baseURL    string
+	apiKey     string
+	httpClient *http.Client
+}
+
+// MintDesktopContextTokenRequest describes the verified user/tenancy claims to mint into a
+// short-lived HS256 X-Toggle-Context-Token via Toggle's KMS-backed signing key.
+type MintDesktopContextTokenRequest struct {
+	ProjectKey   string         `json:"-"`
+	EnvKey       string         `json:"-"`
+	Subject      string         `json:"sub,omitempty"`
+	TargetingKey string         `json:"targetingKey,omitempty"`
+	Issuer       string         `json:"issuer,omitempty"`
+	TTLSeconds   int            `json:"ttlSeconds,omitempty"`
+	Email        string         `json:"email,omitempty"`
+	Tenant       string         `json:"tenant,omitempty"`
+	Subtenant    string         `json:"subtenant,omitempty"`
+	Project      string         `json:"project,omitempty"`
+	LOB          string         `json:"lob,omitempty"`
+	ClientID     string         `json:"clientId,omitempty"`
+	Roles        []string       `json:"roles,omitempty"`
+	Groups       []string       `json:"groups,omitempty"`
+	Context      map[string]any `json:"ctx,omitempty"`
+}
+
+// MintDesktopContextTokenResponse is returned by Toggle's server-to-server Mode B mint endpoint.
+type MintDesktopContextTokenResponse struct {
+	Token                     string    `json:"token"`
+	JTI                       string    `json:"jti"`
+	KeyID                     string    `json:"kid"`
+	SecretKey                 string    `json:"secretKey"`
+	SigningKeyAutoProvisioned bool      `json:"signingKeyAutoProvisioned"`
+	IssuedAt                  time.Time `json:"issuedAt"`
+	ExpiresAt                 time.Time `json:"expiresAt"`
+	RefreshAfterSeconds       int       `json:"refreshAfterSeconds"`
+	ToggleURL                 string    `json:"toggleUrl"`
+	ProjectKey                string    `json:"projectKey"`
+	EnvKey                    string    `json:"envKey"`
+}
+
+// RevokeDesktopContextTokenRequest revokes a single token (JTI) and/or all tokens for a user (Subject).
+type RevokeDesktopContextTokenRequest struct {
+	ProjectKey string `json:"-"`
+	EnvKey     string `json:"-"`
+	JTI        string `json:"jti,omitempty"`
+	Subject    string `json:"sub,omitempty"`
+	Reason     string `json:"reason,omitempty"`
+	TTLSeconds int    `json:"ttlSeconds,omitempty"`
+}
+
+// RevokeDesktopContextTokenResponse is returned by Toggle's server-to-server Mode B revoke endpoint.
+type RevokeDesktopContextTokenResponse struct {
+	Revoked        bool      `json:"revoked"`
+	ProjectKey     string    `json:"projectKey"`
+	EnvKey         string    `json:"envKey"`
+	JTI            string    `json:"jti,omitempty"`
+	Subject        string    `json:"subject,omitempty"`
+	Reason         string    `json:"reason,omitempty"`
+	EffectiveUntil time.Time `json:"effectiveUntil,omitempty"`
+}
+
+// DesktopContextAPIError represents a non-2xx HTTP response from Toggle's desktop context-token API.
+type DesktopContextAPIError struct {
+	StatusCode int
+	Title      string
+	Detail     string
+	Body       string
+}
+
+func (e *DesktopContextAPIError) Error() string {
+	if e.Detail != "" {
+		return fmt.Sprintf("toggle desktop context API %d (%s): %s", e.StatusCode, e.Title, e.Detail)
+	}
+	return fmt.Sprintf("toggle desktop context API %d: %s", e.StatusCode, strings.TrimSpace(e.Body))
+}
+
+// DeriveControlPlaneOrigin extracts "<scheme>://<host>" from a Toggle or relay endpoint URL.
+func DeriveControlPlaneOrigin(rawEndpoint string) string {
+	trimmed := strings.TrimSpace(rawEndpoint)
+	if isDisabledValue(trimmed) {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host
+}
+
+// NewDesktopContextClient constructs a typed HTTP client for Toggle's Mode B mint & revoke endpoints.
+func NewDesktopContextClient(cfg DesktopContextClientConfig) *DesktopContextClient {
+	hc := cfg.HTTPClient
+	if hc == nil {
+		hc = &http.Client{Timeout: 5 * time.Second}
+	}
+	base := DeriveControlPlaneOrigin(cfg.BaseURL)
+	if base == "" {
+		base = strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+	}
+	return &DesktopContextClient{
+		baseURL:    base,
+		apiKey:     strings.TrimSpace(cfg.APIKey),
+		httpClient: hc,
+	}
+}
+
+// MintDesktopContextToken calls POST /api/v1/projects/{projectKey}/environments/{envKey}/desktop/context-tokens
+// authenticated by the configured environment-scoped tgl_sdk_* Server SDK key.
+func (c *DesktopContextClient) MintDesktopContextToken(
+	ctx context.Context,
+	req MintDesktopContextTokenRequest,
+) (MintDesktopContextTokenResponse, error) {
+	if c == nil || c.baseURL == "" || c.apiKey == "" {
+		return MintDesktopContextTokenResponse{}, errors.New("desktop context client requires baseURL and apiKey")
+	}
+	pk := strings.TrimSpace(req.ProjectKey)
+	ek := strings.TrimSpace(req.EnvKey)
+	if pk == "" || ek == "" {
+		return MintDesktopContextTokenResponse{}, errors.New("projectKey and envKey are required")
+	}
+
+	ctxMap := sanitizeDesktopContextMap(req.Context)
+	setStr := func(k, v string) {
+		v = strings.TrimSpace(v)
+		if v != "" {
+			if existing, ok := ctxMap[k].(string); !ok || strings.TrimSpace(existing) == "" {
+				ctxMap[k] = v
+			}
+		}
+	}
+	setStr("email", req.Email)
+	setStr("tenant", req.Tenant)
+	setStr("subtenant", req.Subtenant)
+	setStr("project", req.Project)
+	setStr("lob", req.LOB)
+	setStr("clientId", req.ClientID)
+	if len(req.Roles) > 0 {
+		if _, exists := ctxMap["roles"]; !exists {
+			ctxMap["roles"] = req.Roles
+		}
+	}
+	if len(req.Groups) > 0 {
+		if _, exists := ctxMap["groups"]; !exists {
+			ctxMap["groups"] = req.Groups
+		}
+	}
+
+	sub := strings.TrimSpace(req.Subject)
+	if sub == "" {
+		sub = strings.TrimSpace(req.TargetingKey)
+	}
+	if sub == "" {
+		if tk, ok := ctxMap["targetingKey"].(string); ok {
+			sub = strings.TrimSpace(tk)
+		}
+	}
+	if sub == "" {
+		return MintDesktopContextTokenResponse{}, errors.New("subject or targetingKey is required")
+	}
+	if tk, ok := ctxMap["targetingKey"].(string); !ok || strings.TrimSpace(tk) == "" {
+		ctxMap["targetingKey"] = sub
+	}
+
+	payload := map[string]any{
+		"sub":          sub,
+		"targetingKey": sub,
+		"ctx":          ctxMap,
+	}
+	if iss := strings.TrimSpace(req.Issuer); iss != "" {
+		payload["issuer"] = iss
+	}
+	if req.TTLSeconds > 0 {
+		payload["ttlSeconds"] = req.TTLSeconds
+	}
+	if v := strings.TrimSpace(req.Email); v != "" {
+		payload["email"] = v
+	}
+	if v := strings.TrimSpace(req.Tenant); v != "" {
+		payload["tenant"] = v
+	}
+	if v := strings.TrimSpace(req.Subtenant); v != "" {
+		payload["subtenant"] = v
+	}
+	if v := strings.TrimSpace(req.Project); v != "" {
+		payload["project"] = v
+	}
+	if v := strings.TrimSpace(req.LOB); v != "" {
+		payload["lob"] = v
+	}
+	if v := strings.TrimSpace(req.ClientID); v != "" {
+		payload["clientId"] = v
+	}
+	if len(req.Roles) > 0 {
+		payload["roles"] = req.Roles
+	}
+	if len(req.Groups) > 0 {
+		payload["groups"] = req.Groups
+	}
+
+	endpoint := fmt.Sprintf(
+		"%s/api/v1/projects/%s/environments/%s/desktop/context-tokens",
+		c.baseURL,
+		url.PathEscape(pk),
+		url.PathEscape(ek),
+	)
+	var out MintDesktopContextTokenResponse
+	if err := c.doJSON(ctx, endpoint, payload, &out); err != nil {
+		return MintDesktopContextTokenResponse{}, err
+	}
+	return out, nil
+}
+
+// RevokeDesktopContextToken calls POST /api/v1/projects/{projectKey}/environments/{envKey}/desktop/context-tokens/revoke
+// authenticated by the configured environment-scoped tgl_sdk_* Server SDK key.
+func (c *DesktopContextClient) RevokeDesktopContextToken(
+	ctx context.Context,
+	req RevokeDesktopContextTokenRequest,
+) (RevokeDesktopContextTokenResponse, error) {
+	if c == nil || c.baseURL == "" || c.apiKey == "" {
+		return RevokeDesktopContextTokenResponse{}, errors.New("desktop context client requires baseURL and apiKey")
+	}
+	pk := strings.TrimSpace(req.ProjectKey)
+	ek := strings.TrimSpace(req.EnvKey)
+	if pk == "" || ek == "" {
+		return RevokeDesktopContextTokenResponse{}, errors.New("projectKey and envKey are required")
+	}
+	jti := strings.TrimSpace(req.JTI)
+	sub := strings.TrimSpace(req.Subject)
+	if jti == "" && sub == "" {
+		return RevokeDesktopContextTokenResponse{}, errors.New("at least one of jti or subject is required")
+	}
+
+	payload := map[string]any{}
+	if jti != "" {
+		payload["jti"] = jti
+	}
+	if sub != "" {
+		payload["sub"] = sub
+	}
+	if reason := strings.TrimSpace(req.Reason); reason != "" {
+		payload["reason"] = reason
+	}
+	if req.TTLSeconds > 0 {
+		payload["ttlSeconds"] = req.TTLSeconds
+	}
+
+	endpoint := fmt.Sprintf(
+		"%s/api/v1/projects/%s/environments/%s/desktop/context-tokens/revoke",
+		c.baseURL,
+		url.PathEscape(pk),
+		url.PathEscape(ek),
+	)
+	var out RevokeDesktopContextTokenResponse
+	if err := c.doJSON(ctx, endpoint, payload, &out); err != nil {
+		return RevokeDesktopContextTokenResponse{}, err
+	}
+	return out, nil
+}
+
+func (c *DesktopContextClient) doJSON(ctx context.Context, endpoint string, body any, dst any) error {
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return fmt.Errorf("marshal desktop context request: %w", err)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
+	if err != nil {
+		return fmt.Errorf("create desktop context request: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Accept", "application/json")
+	httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
+	httpReq.Header.Set("X-API-Key", c.apiKey)
+
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return fmt.Errorf("desktop context request failed: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return fmt.Errorf("read desktop context response: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		apiErr := &DesktopContextAPIError{
+			StatusCode: resp.StatusCode,
+			Body:       string(respBytes),
+		}
+		var prob struct {
+			Title  string `json:"title"`
+			Detail string `json:"detail"`
+		}
+		if json.Unmarshal(respBytes, &prob) == nil {
+			apiErr.Title = prob.Title
+			apiErr.Detail = prob.Detail
+		}
+		return apiErr
+	}
+	if err := json.Unmarshal(respBytes, dst); err != nil {
+		return fmt.Errorf("decode desktop context response: %w", err)
+	}
+	return nil
 }
