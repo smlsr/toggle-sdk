@@ -66,14 +66,28 @@ PYTHONPATH=../../sdks/python/src:. pytest -v
 
 Demonstrates the full 100% in-memory lifecycle (ADR-0031): pre-login `client_global` evaluation over a publishable `tgl_client_*` key, authenticated `SetAuthenticatedIdentity(...)` (Mode A OIDC Bearer JWT or Mode B `X-Toggle-Context-Token`), `ClearIdentity()` zero-byte RAM scrubbing on logout, OpenFeature C++ adapter, and Watcher telemetry.
 
-### 6. `flag-guard` Static Verification (`examples/flag-guard`)
+### 6. Qt 6 / Qt 5 Widgets & QML Desktop (`examples/qt-desktop`)
 
 ```bash
-PYTHONPATH=tools/flag-guard python3 -m flag_guard.cli audit \
-  --root examples/flag-guard \
-  --today 2026-12-30
+(
+  cmake -S examples/qt-desktop -B /tmp/toggle-qt-example -G Ninja
+  cmake --build /tmp/toggle-qt-example --parallel
+  QT_QPA_PLATFORM=offscreen /tmp/toggle-qt-example/toggle_qt_desktop_example --smoke-test
+)
+```
+
+Demonstrates `Toggle::toggle_qt` (`toggle::qt::Client`), GUI-thread signal marshaling (`Qt::QueuedConnection`), Qt Widgets (`MainWindow`), reactive QML bindings (`ToggleFlags.revision` in `Main.qml`), Mode A/B auth (`setAccessToken`, `setContext`, `clearSession`), and strict zero-disk-footprint operation (zero `QSettings` / `QStandardPaths`).
+
+### 7. `flag-guard` Static Verification (`examples/flag-guard`)
+
+```bash
+(
+  PYTHONPATH=tools/flag-guard python3 -m flag_guard.cli audit \
+    --root examples/flag-guard \
+    --today 2026-12-30
+)
 ```
 
 ## Security Reminder (`ADR-0030`)
 
-Never supply `toggle`, `toggle.*`, or `gofeatureflag.currentDateTime` in application evaluation contexts. All 4 Toggle SDKs strip those reserved keys at ingress (emitting `toggle.segments.spoof.stripped{entry="sdk"}`), and `flag-guard` rejects them statically at PR and audit time. Always pass normal business attributes (`tenantId`, `lobId`, `userId`, `emailHash`, etc.) and let Toggle resolve Standard and Big Segments automatically.
+Never supply `toggle`, `toggle.*`, or `gofeatureflag.currentDateTime` in application evaluation contexts. All Toggle SDKs strip those reserved keys at ingress (emitting `toggle.segments.spoof.stripped{entry="sdk"}`), and `flag-guard` rejects them statically at PR and audit time. Always pass normal business attributes (`tenantId`, `lobId`, `userId`, `emailHash`, etc.) and let Toggle resolve Standard and Big Segments automatically.

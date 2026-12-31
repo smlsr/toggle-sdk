@@ -89,7 +89,9 @@ HttpResponse QtNetworkTransport::Send(const HttpRequest& request) {
   // Create manager & local event loop on the calling worker thread so GUI threads stay non-blocking.
   QNetworkAccessManager nam;
   QNetworkRequest qreq(QUrl(QString::fromStdString(request.url)));
+#if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
   qreq.setTransferTimeout(static_cast<int>(request.timeout.count()));
+#endif
   qreq.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                     QNetworkRequest::ManualRedirectPolicy);
 

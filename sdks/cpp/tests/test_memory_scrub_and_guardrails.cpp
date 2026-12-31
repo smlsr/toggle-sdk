@@ -36,6 +36,7 @@ TEST(MemoryScrubAndGuardrailsTest, SecureStringScrubsMemoryAndRedactsLogs) {
 TEST(MemoryScrubAndGuardrailsTest, CreateRejectsServerAndPrivilegedKeyPrefixes) {
   const std::vector<std::string> forbidden_keys = {
       "tgl_sdk_prod_secret1234567890abcdef",
+      "tgl_srv_prod_secret1234567890abcdef",
       "tgl_rly_prod_secret1234567890abcdef",
       "tgl_svc_prod_secret1234567890abcdef",
       "tgl_ing_prod_secret1234567890abcdef",

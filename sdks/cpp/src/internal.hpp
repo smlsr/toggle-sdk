@@ -22,6 +22,13 @@ struct FlagSnapshot {
   std::string etag;
   uint64_t identity_generation = 0;
   bool authenticated = false;
+
+  FlagSnapshot() = default;
+  FlagSnapshot(const FlagSnapshot&) = default;
+  FlagSnapshot& operator=(const FlagSnapshot&) = default;
+  FlagSnapshot(FlagSnapshot&&) noexcept = default;
+  FlagSnapshot& operator=(FlagSnapshot&&) noexcept = default;
+  ~FlagSnapshot();
 };
 
 [[nodiscard]] std::vector<FlagChangeEvent> DiffSnapshots(
@@ -45,6 +52,12 @@ struct OfrepBulkParseResult {
 [[nodiscard]] std::string JoinUrl(std::string_view base, std::string_view path);
 
 [[nodiscard]] std::string FormatIso8601UtcNow();
+
+// Returns true iff both compact JWTs parse as objects with identical non-empty "sub" and
+// identical identity/targeting claims (ignoring only ephemeral token-rotation fields such as
+// exp, iat, nbf, jti, auth_time, nonce, sid). Used to preserve live snapshots across routine
+// same-user proactive token renewals while immediately dropping flags on user/role/tenant switches.
+[[nodiscard]] bool IsSameJwtPrincipal(std::string_view prev_jwt, std::string_view next_jwt) noexcept;
 
 class WatcherCollector {
  public:

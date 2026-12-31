@@ -1,4 +1,4 @@
-export const VERSION = "1.0.0.11.cc19124";
+export const VERSION = "1.0.0.12.cf0c91b";
 export const VERSION_HEADER = "X-Toggle-Version";
 export const INSTRUMENTATION_SCOPE_NAME = "@ttec/toggle-web";
 

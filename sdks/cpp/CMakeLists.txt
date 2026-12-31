@@ -2,14 +2,14 @@
 cmake_minimum_required(VERSION 3.20)
 
 # Read 4-component base version from root VERSION when inside monorepo, or fall back to stamped release version.
-set(TOGGLE_BASE_VERSION "1.0.0.11")
+set(TOGGLE_BASE_VERSION "1.0.0.12")
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../VERSION")
   file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../../VERSION" _toggle_ver_lines LIMIT_COUNT 1)
   if(_toggle_ver_lines)
     string(STRIP "${_toggle_ver_lines}" TOGGLE_BASE_VERSION)
   endif()
 endif()
-set(TOGGLE_GIT_HASH "cc19124" CACHE STRING "7-char lowercase git short SHA for 5-component Toggle version")
+set(TOGGLE_GIT_HASH "cf0c91b" CACHE STRING "7-char lowercase git short SHA for 5-component Toggle version")
 if(TOGGLE_GIT_HASH STREQUAL "0000000")
   find_package(Git QUIET)
   if(Git_FOUND)
@@ -44,7 +44,8 @@ project(toggle_desktop_sdk
 
 option(TOGGLE_BUILD_TESTS "Build GoogleTest unit & integration suite for Toggle C++ Desktop SDK" ON)
 option(TOGGLE_ENABLE_DEFAULT_HTTP "Enable built-in WinHTTP (Windows) / libcurl (macOS/Linux) transport" ON)
-option(TOGGLE_WITH_QT "Enable opt-in Qt integration target (toggle::qt_integration)" OFF)
+option(TOGGLE_WITH_QT "Enable opt-in Qt integration target (Toggle::toggle_qt / toggle::qt_integration)" OFF)
+option(TOGGLE_WITH_QML "Enable optional Qt QML singleton registration helpers when Qt Qml is found" ON)
 option(TOGGLE_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 
 include(GNUInstallDirs)
@@ -98,9 +99,11 @@ endif()
 
 add_library(toggle_desktop_sdk ${TOGGLE_SDK_SOURCES})
 add_library(toggle::desktop_sdk ALIAS toggle_desktop_sdk)
+add_library(Toggle::toggle_cpp ALIAS toggle_desktop_sdk)
 
 target_compile_features(toggle_desktop_sdk PUBLIC cxx_std_17)
 set_target_properties(toggle_desktop_sdk PROPERTIES
+  EXPORT_NAME desktop_sdk
   CXX_STANDARD_REQUIRED ON
   CXX_EXTENSIONS OFF
   POSITION_INDEPENDENT_CODE ON
@@ -141,33 +144,62 @@ endif()
 # Header-only OpenFeature C++ Provider adapter target.
 add_library(toggle_openfeature_provider INTERFACE)
 add_library(toggle::openfeature_provider ALIAS toggle_openfeature_provider)
+set_target_properties(toggle_openfeature_provider PROPERTIES EXPORT_NAME openfeature_provider)
 target_link_libraries(toggle_openfeature_provider INTERFACE toggle_desktop_sdk)
 
 # Header-only deterministic mock client target for consumer GoogleTest suites.
 add_library(toggle_desktop_sdk_testing INTERFACE)
 add_library(toggle::desktop_sdk_testing ALIAS toggle_desktop_sdk_testing)
+set_target_properties(toggle_desktop_sdk_testing PROPERTIES EXPORT_NAME desktop_sdk_testing)
 target_link_libraries(toggle_desktop_sdk_testing INTERFACE toggle_desktop_sdk)
 
 # Opt-in Qt integration target (OFF by default — zero Qt dependency for non-Qt apps).
+set(TOGGLE_QT_MAJOR 6)
+set(TOGGLE_QT_HAS_QML OFF)
 if(TOGGLE_WITH_QT)
   find_package(Qt6 COMPONENTS Core Network QUIET)
   if(Qt6_FOUND)
+    set(TOGGLE_QT_MAJOR 6)
     set(TOGGLE_QT_LIBS Qt6::Core Qt6::Network)
+    if(TOGGLE_WITH_QML)
+      find_package(Qt6 COMPONENTS Qml QUIET)
+      if(Qt6Qml_FOUND)
+        set(TOGGLE_QT_HAS_QML ON)
+        set(TOGGLE_QT_QML_LIB Qt6::Qml)
+      endif()
+    endif()
   else()
     find_package(Qt5 COMPONENTS Core Network REQUIRED)
+    set(TOGGLE_QT_MAJOR 5)
     set(TOGGLE_QT_LIBS Qt5::Core Qt5::Network)
+    if(TOGGLE_WITH_QML)
+      find_package(Qt5 COMPONENTS Qml QUIET)
+      if(Qt5Qml_FOUND)
+        set(TOGGLE_QT_HAS_QML ON)
+        set(TOGGLE_QT_QML_LIB Qt5::Qml)
+      endif()
+    endif()
   endif()
 
   add_library(toggle_qt_integration STATIC
     src/qt_integration.cpp
+    src/qt_client.cpp
     include/toggle/qt_integration.hpp
+    include/toggle/qt_client.hpp
   )
   add_library(toggle::qt_integration ALIAS toggle_qt_integration)
+  add_library(Toggle::toggle_qt ALIAS toggle_qt_integration)
   set_target_properties(toggle_qt_integration PROPERTIES
+    EXPORT_NAME qt_integration
     AUTOMOC ON
     CXX_STANDARD_REQUIRED ON
     CXX_EXTENSIONS OFF
     POSITION_INDEPENDENT_CODE ON
+    TOGGLE_QT_MAJOR_VERSION "${TOGGLE_QT_MAJOR}"
+    TOGGLE_QT_HAS_QML "${TOGGLE_QT_HAS_QML}"
+  )
+  set_property(TARGET toggle_qt_integration APPEND PROPERTY
+    EXPORT_PROPERTIES "TOGGLE_QT_MAJOR_VERSION;TOGGLE_QT_HAS_QML"
   )
   target_compile_features(toggle_qt_integration PUBLIC cxx_std_17)
   target_link_libraries(toggle_qt_integration
@@ -175,6 +207,21 @@ if(TOGGLE_WITH_QT)
       toggle_desktop_sdk
       ${TOGGLE_QT_LIBS}
   )
+  if(TOGGLE_QT_HAS_QML)
+    target_link_libraries(toggle_qt_integration PRIVATE ${TOGGLE_QT_QML_LIB})
+    target_compile_definitions(toggle_qt_integration PRIVATE TOGGLE_QT_HAS_QML=1)
+  endif()
+  if(MSVC)
+    target_compile_options(toggle_qt_integration PRIVATE /W4 /permissive-)
+    if(TOGGLE_WARNINGS_AS_ERRORS)
+      target_compile_options(toggle_qt_integration PRIVATE /WX)
+    endif()
+  else()
+    target_compile_options(toggle_qt_integration PRIVATE -Wall -Wextra -Wpedantic)
+    if(TOGGLE_WARNINGS_AS_ERRORS)
+      target_compile_options(toggle_qt_integration PRIVATE -Werror)
+    endif()
+  endif()
 endif()
 
 # Install & package config export (enabled automatically when nlohmann_json is provided by a

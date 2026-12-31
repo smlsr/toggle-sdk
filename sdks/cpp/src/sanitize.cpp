@@ -26,8 +26,9 @@ bool StartsWith(std::string_view haystack, std::string_view prefix) noexcept {
 }  // namespace
 
 bool IsForbiddenServerKeyPrefix(std::string_view key) noexcept {
-  static constexpr std::array<std::string_view, 5> kForbiddenPrefixes = {
+  static constexpr std::array<std::string_view, 6> kForbiddenPrefixes = {
       "tgl_sdk_",
+      "tgl_srv_",
       "tgl_rly_",
       "tgl_svc_",
       "tgl_ing_",

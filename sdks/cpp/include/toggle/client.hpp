@@ -95,6 +95,7 @@ class SubscriptionHandle {
 using FlagChangedCallback = std::function<void(const FlagChangeEvent&)>;
 using SnapshotUpdatedCallback = std::function<void(const SnapshotUpdatedEvent&)>;
 using StateChangedCallback = std::function<void(State old_state, State new_state)>;
+using ErrorCallback = std::function<void(ErrorCode code, std::string_view message)>;
 
 // Production 100% in-memory Toggle C++ Desktop Client.
 // Never writes tokens or flag snapshots to disk or OS credential vaults.
@@ -137,11 +138,18 @@ class ToggleDesktopClient final : public IToggleClient {
   // Updates non-identity device attributes (e.g. locale change) and triggers a refresh.
   void UpdateDeviceAttributes(std::map<std::string, std::string> device_attributes);
 
-  // Logout transition: increments identity generation, optionally fires best-effort
+  // Logout transition: increments identity generation, optionally clears non-identity
+  // device attributes atomically under the same lock, optionally fires best-effort
   // POST /ofrep/v1/desktop/revoke, immediately wipes token RAM (SecureZeroMemory /
   // explicit_bzero), atomically drops all client_authenticated flags back to the
   // pre-login client_global RAM snapshot, and dispatches diff callbacks.
-  void ClearIdentity(bool revoke_remotely = true);
+  void ClearIdentity(bool revoke_remotely = true, bool clear_device_attributes = false);
+
+  // Non-blocking logout transition suited for GUI threads (Qt Widgets / QML):
+  // performs the identical synchronous RAM wipe, optional device-attribute clear,
+  // and snapshot revert immediately, then dispatches best-effort remote revocation
+  // on a tracked background thread joined by Stop().
+  void ClearIdentityAsync(bool revoke_remotely = true, bool clear_device_attributes = false);
 
   // Flushes buffered Flag Query Watcher & OTel metric counters immediately.
   void FlushTelemetry();
@@ -151,6 +159,7 @@ class ToggleDesktopClient final : public IToggleClient {
   [[nodiscard]] SubscriptionHandle SubscribeAnyFlagChanged(FlagChangedCallback cb);
   [[nodiscard]] SubscriptionHandle SubscribeSnapshotUpdated(SnapshotUpdatedCallback cb);
   [[nodiscard]] SubscriptionHandle SubscribeStateChanged(StateChangedCallback cb);
+  [[nodiscard]] SubscriptionHandle SubscribeError(ErrorCallback cb);
 
   // IToggleClient lock-free noexcept evaluation API (< 1 us read).
   [[nodiscard]] State GetState() const noexcept override;
@@ -188,5 +197,9 @@ class ToggleDesktopClient final : public IToggleClient {
 
   std::unique_ptr<Impl> impl_;
 };
+
+// Convenience aliases for idiomatic C++17 consumers.
+using Client = ToggleDesktopClient;
+using ClientOptions = ToggleDesktopConfig;
 
 }  // namespace toggle

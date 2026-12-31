@@ -10,10 +10,10 @@ Cross-platform, **100% in-memory** C++17 Desktop Feature Flag SDK for [Toggle](h
 - **Dual Cryptographic Identity Binding:**
   - **Mode A (`AuthIdentity::FromOidcBearer`)**: Presents `Authorization: Bearer <OIDC-JWT>` alongside `X-Toggle-Client-Key`.
   - **Mode B (`AuthIdentity::FromSignedContextToken`)**: Presents backend-minted `X-Toggle-Context-Token` alongside `X-Toggle-Client-Key`.
-- **Zero-Bloat Platform Transports + Opt-In Qt Integration:**
+- **Zero-Bloat Platform Transports + First-Class Qt 6 / Qt 5 SDK:**
   - Native **WinHTTP** on Windows (zero external DLL dependencies) + **`libcurl`** on macOS/Linux.
   - Pluggable `toggle::IHttpTransport` and `toggle::ICallbackDispatcher` interfaces.
-  - Optional Qt6/Qt5 target (`-DTOGGLE_WITH_QT=ON`, `OFF` by default) providing `toggle::qt::QtCallbackDispatcher`, `toggle::qt::QtSignalBridge`, and `toggle::qt::QtNetworkTransport`.
+  - Dedicated Qt 6 / Qt 5 `QObject` SDK (`Toggle::toggle_qt` via [`sdks/qt/`](../qt/) or `-DTOGGLE_WITH_QT=ON`) providing `toggle::qt::Client` (`ToggleQtClient`, typed `Q_INVOKABLE` evaluators, reactive QML `revision` property, `Qt::QueuedConnection` GUI-thread marshaling), `toggle::qt::QtCallbackDispatcher`, `toggle::qt::QtSignalBridge`, and `toggle::qt::QtNetworkTransport`.
 - **TLS 1.2+/1.3 + Optional SPKI Pinning (`>= 2` pins) & mTLS:** Blocks local MITM debugging proxies when enabled.
 
 ## Quickstart with CMake `FetchContent`
@@ -23,16 +23,23 @@ include(FetchContent)
 FetchContent_Declare(
   toggle_desktop_sdk
   GIT_REPOSITORY https://github.com/smlsr/toggle-sdk.git
-  GIT_TAG        v1.0.8
+  GIT_TAG        v1.0.12
   SOURCE_SUBDIR  sdks/cpp
 )
+# Air-gapped tarball alternative:
+#   https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.12/packages/toggle-cpp-sdk-1.0.12.tar.gz
 set(TOGGLE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-# Optional for Qt apps: set(TOGGLE_WITH_QT ON CACHE BOOL "" FORCE)
+# Optional for Qt 6/5 apps (or use SOURCE_SUBDIR sdks/qt directly):
+# set(TOGGLE_WITH_QT ON CACHE BOOL "" FORCE)
+# set(TOGGLE_WITH_QML ON CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(toggle_desktop_sdk)
 
-target_link_libraries(my_desktop_app PRIVATE toggle::desktop_sdk)
-# Optional Qt target: target_link_libraries(my_desktop_app PRIVATE toggle::qt_integration)
+target_link_libraries(my_desktop_app PRIVATE Toggle::toggle_cpp)
+# Optional Qt target (also exported from sdks/qt):
+# target_link_libraries(my_desktop_app PRIVATE Toggle::toggle_qt)
 ```
+
+For full C++17 & Qt Widgets/QML guides (Mode A OIDC, Mode B HOS `POST /v1/app/flags/desktop-token`, `qmake`, `strace` zero-disk verification, and `QTest`/`GoogleTest` offline testing), see [`sdks/qt/README.md`](../qt/README.md), [`docs/DEVELOPER_NOTES.md`](../../docs/DEVELOPER_NOTES.md) Sections 5.5–5.6, [`examples/cpp-desktop/`](../../examples/cpp-desktop/), and [`examples/qt-desktop/`](../../examples/qt-desktop/).
 
 ## Local Build & Test
 

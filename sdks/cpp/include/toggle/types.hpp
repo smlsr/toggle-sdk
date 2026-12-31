@@ -248,4 +248,18 @@ struct Result {
   return "UNKNOWN";
 }
 
+[[nodiscard]] inline std::string_view BigSegmentsStatusToString(BigSegmentsStatus status) noexcept {
+  switch (status) {
+    case BigSegmentsStatus::NotApplicable:
+      return "NOT_APPLICABLE";
+    case BigSegmentsStatus::Healthy:
+      return "HEALTHY";
+    case BigSegmentsStatus::Stale:
+      return "STALE";
+    case BigSegmentsStatus::Unavailable:
+      return "UNAVAILABLE";
+  }
+  return "NOT_APPLICABLE";
+}
+
 }  // namespace toggle

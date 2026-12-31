@@ -8,8 +8,28 @@ if(@TOGGLE_ENABLE_DEFAULT_HTTP@ AND NOT WIN32)
   find_dependency(CURL)
 endif()
 if(@TOGGLE_WITH_QT@)
-  find_dependency(Qt6 COMPONENTS Core Network)
+  find_dependency(Qt@TOGGLE_QT_MAJOR@ COMPONENTS Core Network)
+  if(@TOGGLE_QT_HAS_QML@)
+    find_dependency(Qt@TOGGLE_QT_MAJOR@ COMPONENTS Qml)
+  endif()
 endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/toggle_sdkTargets.cmake")
+
+if(TARGET toggle::desktop_sdk AND NOT TARGET Toggle::toggle_cpp)
+  add_library(Toggle::toggle_cpp INTERFACE IMPORTED)
+  set_target_properties(Toggle::toggle_cpp PROPERTIES
+    INTERFACE_LINK_LIBRARIES "toggle::desktop_sdk"
+  )
+endif()
+
+if(TARGET toggle::qt_integration AND NOT TARGET Toggle::toggle_qt)
+  add_library(Toggle::toggle_qt INTERFACE IMPORTED)
+  set_target_properties(Toggle::toggle_qt PROPERTIES
+    INTERFACE_LINK_LIBRARIES "toggle::qt_integration"
+    TOGGLE_QT_MAJOR_VERSION "@TOGGLE_QT_MAJOR@"
+    TOGGLE_QT_HAS_QML "@TOGGLE_QT_HAS_QML@"
+  )
+endif()
+
 check_required_components(toggle_sdk)

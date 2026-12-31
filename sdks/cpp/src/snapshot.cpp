@@ -79,4 +79,6 @@ void ScrubSnapshot(FlagSnapshot& snapshot) noexcept {
   snapshot.authenticated = false;
 }
 
+FlagSnapshot::~FlagSnapshot() { ScrubSnapshot(*this); }
+
 }  // namespace toggle::detail

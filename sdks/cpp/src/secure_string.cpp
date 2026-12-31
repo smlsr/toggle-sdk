@@ -5,6 +5,8 @@
 
 #include "toggle/auth.hpp"
 
+#include "internal.hpp"
+
 #include <cstring>
 #include <nlohmann/json.hpp>
 #include <string>
@@ -166,5 +168,50 @@ void AuthIdentity::Clear() noexcept {
   refresh_cb_ = nullptr;
   expiry_hint_ = TokenExpiryHint{};
 }
+
+namespace detail {
+
+bool IsSameJwtPrincipal(std::string_view prev_jwt, std::string_view next_jwt) noexcept {
+  auto parse_normalized = [](std::string_view jwt) -> std::optional<nlohmann::json> {
+    const size_t dot1 = jwt.find('.');
+    if (dot1 == std::string_view::npos) return std::nullopt;
+    const size_t dot2 = jwt.find('.', dot1 + 1);
+    if (dot2 == std::string_view::npos || dot2 <= dot1 + 1) return std::nullopt;
+    auto raw = Base64UrlDecode(jwt.substr(dot1 + 1, dot2 - dot1 - 1));
+    if (!raw) return std::nullopt;
+    std::optional<nlohmann::json> result;
+    try {
+      auto parsed = nlohmann::json::parse(*raw);
+      if (parsed.is_object() && parsed.contains("sub") && parsed["sub"].is_string() &&
+          !parsed["sub"].get_ref<const std::string&>().empty()) {
+        static constexpr const char* kEphemeralClaims[] = {
+            "exp", "iat", "nbf", "jti", "auth_time", "nonce", "sid", "at_hash", "c_hash",
+        };
+        for (const char* claim : kEphemeralClaims) {
+          parsed.erase(claim);
+        }
+        result = std::move(parsed);
+      }
+    } catch (...) {
+      result = std::nullopt;
+    }
+    if (!raw->empty()) {
+      SecureZeroBytes(raw->data(), raw->size());
+    }
+    return result;
+  };
+
+  try {
+    auto a = parse_normalized(prev_jwt);
+    if (!a) return false;
+    auto b = parse_normalized(next_jwt);
+    if (!b) return false;
+    return *a == *b;
+  } catch (...) {
+    return false;
+  }
+}
+
+}  // namespace detail
 
 }  // namespace toggle

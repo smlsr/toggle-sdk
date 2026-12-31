@@ -53,6 +53,43 @@ struct ToggleDesktopClient::Impl {
   bool wake_requested = false;
   bool first_poll_completed = false;
 
+  // Background async logout revocation threads (reaped lazily & joined cleanly in Stop()).
+  struct PendingRevoke {
+    std::shared_ptr<std::atomic<bool>> done;
+    std::thread thread;
+
+    PendingRevoke() = default;
+    PendingRevoke(std::shared_ptr<std::atomic<bool>> d, std::thread t) noexcept
+        : done(std::move(d)), thread(std::move(t)) {}
+    PendingRevoke(const PendingRevoke&) = delete;
+    PendingRevoke& operator=(const PendingRevoke&) = delete;
+    PendingRevoke(PendingRevoke&&) noexcept = default;
+    PendingRevoke& operator=(PendingRevoke&& other) noexcept {
+      if (this != &other) {
+        JoinOrDetach();
+        done = std::move(other.done);
+        thread = std::move(other.thread);
+      }
+      return *this;
+    }
+    ~PendingRevoke() { JoinOrDetach(); }
+
+    void JoinOrDetach() noexcept {
+      if (!thread.joinable()) return;
+      if (thread.get_id() != std::this_thread::get_id()) {
+        try {
+          thread.join();
+        } catch (...) {
+        }
+      } else {
+        thread.detach();
+      }
+    }
+  };
+  std::mutex revoke_mu;
+  bool revokes_closed = false;
+  std::vector<PendingRevoke> revoke_threads;
+
   // Subscriptions (protected by sub_mu).
   struct FlagSub {
     uint64_t id = 0;
@@ -67,11 +104,16 @@ struct ToggleDesktopClient::Impl {
     uint64_t id = 0;
     StateChangedCallback cb;
   };
+  struct ErrorSub {
+    uint64_t id = 0;
+    ErrorCallback cb;
+  };
   std::mutex sub_mu;
   uint64_t next_sub_id = 1;
   std::vector<FlagSub> flag_subs;
   std::vector<SnapshotSub> snapshot_subs;
   std::vector<StateSub> state_subs;
+  std::vector<ErrorSub> error_subs;
 
   Impl(ToggleDesktopConfig cfg, std::shared_ptr<IHttpTransport> tx)
       : config(std::move(cfg)),
@@ -166,6 +208,20 @@ struct ToggleDesktopClient::Impl {
     }
     for (auto& cb : cbs) {
       Dispatch([cb = std::move(cb), ev]() { cb(ev); });
+    }
+  }
+
+  void EmitError(ErrorCode code, std::string msg) {
+    std::vector<ErrorCallback> cbs;
+    {
+      std::lock_guard<std::mutex> lock(sub_mu);
+      cbs.reserve(error_subs.size());
+      for (const auto& s : error_subs) {
+        cbs.push_back(s.cb);
+      }
+    }
+    for (auto& cb : cbs) {
+      Dispatch([cb = std::move(cb), code, msg]() { cb(code, msg); });
     }
   }
 
@@ -367,8 +423,10 @@ struct ToggleDesktopClient::Impl {
         otel->IncrementPoll("200");
         auto parsed = detail::ParseOfrepBulkResponse(resp.body);
         if (parsed.error != ErrorCode::Ok) {
-          Log(LogLevel::Error, "Failed to parse OFREP bulk payload: " + parsed.error_message);
+          const std::string err_msg = "Failed to parse OFREP bulk payload: " + parsed.error_message;
+          Log(LogLevel::Error, err_msg);
           SetState(State::Degraded);
+          EmitError(ErrorCode::ParseError, err_msg);
           result.code = ErrorCode::ParseError;
           return result;
         }
@@ -385,7 +443,7 @@ struct ToggleDesktopClient::Impl {
           // Atomic fence check while swapping snapshot.
           std::lock_guard<std::mutex> st_lock(state_mu);
           if (identity_gen.load(std::memory_order_acquire) != gen) {
-            detail::ScrubSnapshot(*next_snap);
+            // ~FlagSnapshot() scrubs next_snap safely when it leaves scope.
             return result;
           }
           current_etag = next_etag;
@@ -426,6 +484,7 @@ struct ToggleDesktopClient::Impl {
         if (mode != AuthMode::Anonymous) {
           std::shared_ptr<detail::FlagSnapshot> prev_snap;
           std::shared_ptr<detail::FlagSnapshot> restored_global;
+          bool had_auth_snap = false;
           uint64_t next_gen = 0;
           {
             std::lock_guard<std::mutex> st_lock(state_mu);
@@ -438,17 +497,22 @@ struct ToggleDesktopClient::Impl {
 
               std::unique_lock<std::shared_mutex> sn_lock(snapshot_mu);
               prev_snap = active_snapshot;
-              restored_global = global_snapshot;
+              had_auth_snap = prev_snap && prev_snap->authenticated;
+              restored_global = std::make_shared<detail::FlagSnapshot>(*global_snapshot);
+              restored_global->identity_generation = next_gen;
+              restored_global->authenticated = false;
               active_snapshot = restored_global;
             }
           }
-          if (prev_snap && restored_global && prev_snap != restored_global) {
+          if (had_auth_snap && prev_snap && restored_global) {
             EmitFlagDiffs(*prev_snap, *restored_global, next_gen);
-            detail::ScrubSnapshot(*prev_snap);
+            EmitSnapshotUpdated(*restored_global);
           }
+          // prev_snap scrubs automatically in ~FlagSnapshot() once the last reader releases it.
           otel->IncrementAuthTransition("expired_reverted_global");
         }
         SetState(State::Degraded);
+        EmitError(ErrorCode::Unauthorized, "Toggle OFREP returned HTTP 401 Unauthorized");
         result.code = ErrorCode::Unauthorized;
         return result;
       }
@@ -456,6 +520,7 @@ struct ToggleDesktopClient::Impl {
       if (resp.status_code == 403) {
         otel->IncrementPoll("403");
         SetState(State::Degraded);
+        EmitError(ErrorCode::Forbidden, "Toggle OFREP returned HTTP 403 Forbidden");
         result.code = ErrorCode::Forbidden;
         return result;
       }
@@ -473,12 +538,17 @@ struct ToggleDesktopClient::Impl {
           }
         }
         SetState(State::Degraded);
+        EmitError(ErrorCode::RateLimited, "Toggle OFREP returned HTTP 429 Too Many Requests");
         result.code = ErrorCode::RateLimited;
         return result;
       }
 
       otel->IncrementPoll(resp.status_code >= 500 ? "5xx" : "transport_err");
       SetState(State::Degraded);
+      const std::string err_msg = !resp.transport_error.empty()
+                                      ? resp.transport_error
+                                      : ("Toggle OFREP HTTP error " + std::to_string(resp.status_code));
+      EmitError(ErrorCode::TransportError, err_msg);
       result.code = ErrorCode::TransportError;
       return result;
     }
@@ -642,6 +712,18 @@ void ToggleDesktopClient::Stop() noexcept {
       impl_->worker_thread.join();
     }
 
+    std::vector<Impl::PendingRevoke> pending_revokes;
+    {
+      std::lock_guard<std::mutex> lock(impl_->revoke_mu);
+      impl_->revokes_closed = true;
+      pending_revokes.swap(impl_->revoke_threads);
+    }
+    for (auto& pr : pending_revokes) {
+      if (pr.thread.joinable()) {
+        pr.thread.join();
+      }
+    }
+
     // Scrub sensitive identity token and flag snapshots from process RAM on shutdown!
     {
       std::lock_guard<std::mutex> st_lock(impl_->state_mu);
@@ -653,15 +735,12 @@ void ToggleDesktopClient::Stop() noexcept {
       }
     }
     {
+      // Replace snapshots with a fresh empty snapshot (never nullptr) so concurrent
+      // readers safely finish and ~FlagSnapshot() scrubs released snapshots race-free.
+      auto empty = std::make_shared<detail::FlagSnapshot>();
       std::unique_lock<std::shared_mutex> sn_lock(impl_->snapshot_mu);
-      if (impl_->active_snapshot && impl_->active_snapshot != impl_->global_snapshot) {
-        detail::ScrubSnapshot(*impl_->active_snapshot);
-      }
-      if (impl_->global_snapshot) {
-        detail::ScrubSnapshot(*impl_->global_snapshot);
-      }
-      impl_->global_snapshot = std::make_shared<detail::FlagSnapshot>();
-      impl_->active_snapshot = impl_->global_snapshot;
+      impl_->global_snapshot = empty;
+      impl_->active_snapshot = std::move(empty);
     }
 
     impl_->SetState(State::Stopped);
@@ -698,13 +777,39 @@ void ToggleDesktopClient::SetAuthenticatedIdentity(AuthIdentity identity) {
     ClearIdentity(false);
     return;
   }
+  std::shared_ptr<detail::FlagSnapshot> prev_snap;
+  std::shared_ptr<detail::FlagSnapshot> restored_global;
+  bool should_revert = false;
+  uint64_t next_gen = 0;
   {
     std::lock_guard<std::mutex> lock(impl_->state_mu);
-    const uint64_t next_gen = impl_->identity_gen.fetch_add(1, std::memory_order_acq_rel) + 1;
+    const bool same_principal_renewal =
+        impl_->identity.IsAuthenticated() && impl_->identity.Mode() == identity.Mode() &&
+        detail::IsSameJwtPrincipal(impl_->identity.TokenView(), identity.TokenView());
+    next_gen = impl_->identity_gen.fetch_add(1, std::memory_order_acq_rel) + 1;
     impl_->identity = std::move(identity);
     impl_->authenticated_flag.store(true, std::memory_order_release);
     impl_->current_etag.clear();
     impl_->etag_gen = next_gen;
+
+    // On user/tenant/role/mode switch, drop prior user's client_authenticated flags immediately
+    // so User A's flags never leak under User B. For same-principal proactive token renewals,
+    // preserve the active snapshot seamlessly so UI features do not flicker off during refresh.
+    if (!same_principal_renewal) {
+      std::unique_lock<std::shared_mutex> sn_lock(impl_->snapshot_mu);
+      prev_snap = impl_->active_snapshot;
+      if (prev_snap && prev_snap->authenticated) {
+        should_revert = true;
+        restored_global = std::make_shared<detail::FlagSnapshot>(*impl_->global_snapshot);
+        restored_global->identity_generation = next_gen;
+        restored_global->authenticated = false;
+        impl_->active_snapshot = restored_global;
+      }
+    }
+  }
+  if (should_revert && prev_snap && restored_global) {
+    impl_->EmitFlagDiffs(*prev_snap, *restored_global, next_gen);
+    impl_->EmitSnapshotUpdated(*restored_global);
   }
   impl_->otel->IncrementAuthTransition("login");
   RefreshNow();
@@ -716,13 +821,36 @@ ErrorCode ToggleDesktopClient::SetAuthenticatedIdentityAndRefresh(AuthIdentity i
     ClearIdentity(false);
     return ErrorCode::Ok;
   }
+  std::shared_ptr<detail::FlagSnapshot> prev_snap;
+  std::shared_ptr<detail::FlagSnapshot> restored_global;
+  bool should_revert = false;
+  uint64_t next_gen = 0;
   {
     std::lock_guard<std::mutex> lock(impl_->state_mu);
-    const uint64_t next_gen = impl_->identity_gen.fetch_add(1, std::memory_order_acq_rel) + 1;
+    const bool same_principal_renewal =
+        impl_->identity.IsAuthenticated() && impl_->identity.Mode() == identity.Mode() &&
+        detail::IsSameJwtPrincipal(impl_->identity.TokenView(), identity.TokenView());
+    next_gen = impl_->identity_gen.fetch_add(1, std::memory_order_acq_rel) + 1;
     impl_->identity = std::move(identity);
     impl_->authenticated_flag.store(true, std::memory_order_release);
     impl_->current_etag.clear();
     impl_->etag_gen = next_gen;
+
+    if (!same_principal_renewal) {
+      std::unique_lock<std::shared_mutex> sn_lock(impl_->snapshot_mu);
+      prev_snap = impl_->active_snapshot;
+      if (prev_snap && prev_snap->authenticated) {
+        should_revert = true;
+        restored_global = std::make_shared<detail::FlagSnapshot>(*impl_->global_snapshot);
+        restored_global->identity_generation = next_gen;
+        restored_global->authenticated = false;
+        impl_->active_snapshot = restored_global;
+      }
+    }
+  }
+  if (should_revert && prev_snap && restored_global) {
+    impl_->EmitFlagDiffs(*prev_snap, *restored_global, next_gen);
+    impl_->EmitSnapshotUpdated(*restored_global);
   }
   impl_->otel->IncrementAuthTransition("login");
   return RefreshSync();
@@ -739,13 +867,14 @@ void ToggleDesktopClient::UpdateDeviceAttributes(
   RefreshNow();
 }
 
-void ToggleDesktopClient::ClearIdentity(bool revoke_remotely) {
+void ToggleDesktopClient::ClearIdentity(bool revoke_remotely, bool clear_device_attributes) {
   if (!impl_) return;
 
   AuthMode prev_mode = AuthMode::Anonymous;
   SecureString detached_token;
   std::shared_ptr<detail::FlagSnapshot> prev_snap;
   std::shared_ptr<detail::FlagSnapshot> restored_global;
+  bool had_auth_snap = false;
   uint64_t next_gen = 0;
 
   {
@@ -759,26 +888,121 @@ void ToggleDesktopClient::ClearIdentity(bool revoke_remotely) {
     }
     impl_->identity.Clear();
     impl_->authenticated_flag.store(false, std::memory_order_release);
+    if (clear_device_attributes) {
+      impl_->device_attrs.clear();
+    }
     impl_->current_etag.clear();
     impl_->etag_gen = next_gen;
 
     std::unique_lock<std::shared_mutex> sn_lock(impl_->snapshot_mu);
     prev_snap = impl_->active_snapshot;
-    restored_global = impl_->global_snapshot;
+    had_auth_snap = prev_snap && prev_snap->authenticated;
+    restored_global = std::make_shared<detail::FlagSnapshot>(*impl_->global_snapshot);
+    restored_global->identity_generation = next_gen;
+    restored_global->authenticated = false;
     impl_->active_snapshot = restored_global;
   }
 
-  // Immediately fire diff callbacks for all dropped authenticated flags & scrub old snapshot RAM.
-  if (prev_snap && restored_global && prev_snap != restored_global) {
+  // Immediately fire diff callbacks for all dropped authenticated flags.
+  // prev_snap scrubs automatically in ~FlagSnapshot() when the last reader releases it.
+  if (had_auth_snap && prev_snap && restored_global) {
     impl_->EmitFlagDiffs(*prev_snap, *restored_global, next_gen);
     impl_->EmitSnapshotUpdated(*restored_global);
-    detail::ScrubSnapshot(*prev_snap);
   }
 
   impl_->otel->IncrementAuthTransition("logout");
 
-  if (revoke_remotely && !detached_token.Empty()) {
+  if (revoke_remotely && !detached_token.Empty() &&
+      impl_->state.load(std::memory_order_acquire) != State::Stopped) {
     impl_->BestEffortRevokeToken(prev_mode, std::move(detached_token));
+  } else {
+    detached_token.Clear();
+  }
+
+  RefreshNow();
+}
+
+void ToggleDesktopClient::ClearIdentityAsync(bool revoke_remotely, bool clear_device_attributes) {
+  if (!impl_) return;
+
+  AuthMode prev_mode = AuthMode::Anonymous;
+  SecureString detached_token;
+  std::shared_ptr<detail::FlagSnapshot> prev_snap;
+  std::shared_ptr<detail::FlagSnapshot> restored_global;
+  bool had_auth_snap = false;
+  uint64_t next_gen = 0;
+
+  {
+    std::lock_guard<std::mutex> st_lock(impl_->state_mu);
+    next_gen = impl_->identity_gen.fetch_add(1, std::memory_order_acq_rel) + 1;
+    if (impl_->identity.IsAuthenticated()) {
+      prev_mode = impl_->identity.Mode();
+      if (revoke_remotely) {
+        detached_token = SecureString(impl_->identity.TokenView());
+      }
+    }
+    impl_->identity.Clear();
+    impl_->authenticated_flag.store(false, std::memory_order_release);
+    if (clear_device_attributes) {
+      impl_->device_attrs.clear();
+    }
+    impl_->current_etag.clear();
+    impl_->etag_gen = next_gen;
+
+    std::unique_lock<std::shared_mutex> sn_lock(impl_->snapshot_mu);
+    prev_snap = impl_->active_snapshot;
+    had_auth_snap = prev_snap && prev_snap->authenticated;
+    restored_global = std::make_shared<detail::FlagSnapshot>(*impl_->global_snapshot);
+    restored_global->identity_generation = next_gen;
+    restored_global->authenticated = false;
+    impl_->active_snapshot = restored_global;
+  }
+
+  if (had_auth_snap && prev_snap && restored_global) {
+    impl_->EmitFlagDiffs(*prev_snap, *restored_global, next_gen);
+    impl_->EmitSnapshotUpdated(*restored_global);
+  }
+
+  impl_->otel->IncrementAuthTransition("logout");
+
+  if (revoke_remotely && !detached_token.Empty() && !IsDisabledEndpoint(impl_->config.endpoint)) {
+    Impl* raw_impl = impl_.get();
+    // Reap completed revoke threads outside the catch so RAII PendingRevoke joins safely.
+    std::vector<Impl::PendingRevoke> finished;
+    try {
+      auto tok_ptr = std::make_shared<SecureString>(std::move(detached_token));
+      auto done = std::make_shared<std::atomic<bool>>(false);
+      {
+        std::lock_guard<std::mutex> lock(impl_->revoke_mu);
+        if (impl_->revokes_closed) {
+          tok_ptr->Clear();
+        } else {
+          auto it = impl_->revoke_threads.begin();
+          while (it != impl_->revoke_threads.end()) {
+            if (it->done && it->done->load(std::memory_order_acquire)) {
+              finished.push_back(std::move(*it));
+              it = impl_->revoke_threads.erase(it);
+            } else {
+              ++it;
+            }
+          }
+          // Pre-reserve capacity BEFORE constructing the thread so emplace_back is noexcept.
+          impl_->revoke_threads.reserve(impl_->revoke_threads.size() + 1);
+          std::thread revoke_thread([raw_impl, prev_mode, tok_ptr, done]() noexcept {
+            try {
+              raw_impl->BestEffortRevokeToken(prev_mode, std::move(*tok_ptr));
+            } catch (...) {
+              tok_ptr->Clear();
+            }
+            done->store(true, std::memory_order_release);
+          });
+          impl_->revoke_threads.emplace_back(std::move(done), std::move(revoke_thread));
+        }
+      }
+    } catch (...) {
+      detached_token.Clear();
+    }
+    // `finished` joins cleanly here outside revoke_mu via ~PendingRevoke().
   } else {
     detached_token.Clear();
   }
@@ -851,6 +1075,24 @@ SubscriptionHandle ToggleDesktopClient::SubscribeStateChanged(StateChangedCallba
   });
 }
 
+SubscriptionHandle ToggleDesktopClient::SubscribeError(ErrorCallback cb) {
+  if (!impl_ || !cb) return SubscriptionHandle{};
+  uint64_t id = 0;
+  {
+    std::lock_guard<std::mutex> lock(impl_->sub_mu);
+    id = impl_->next_sub_id++;
+    impl_->error_subs.push_back(Impl::ErrorSub{id, std::move(cb)});
+  }
+  Impl* raw_impl = impl_.get();
+  return SubscriptionHandle([raw_impl, id]() {
+    std::lock_guard<std::mutex> lock(raw_impl->sub_mu);
+    auto& vec = raw_impl->error_subs;
+    vec.erase(std::remove_if(vec.begin(), vec.end(),
+                             [id](const Impl::ErrorSub& s) { return s.id == id; }),
+              vec.end());
+  });
+}
+
 State ToggleDesktopClient::GetState() const noexcept {
   return impl_ ? impl_->state.load(std::memory_order_acquire) : State::Off;
 }
@@ -901,8 +1143,15 @@ EvaluationDetails<bool> ToggleDesktopClient::EvaluateBoolDetails(std::string_vie
   try {
     auto snap = impl_->LoadActiveSnapshot();
     const std::string k(key);
-    auto it = snap ? snap->flags.find(k) : snap->flags.end();
-    if (!snap || it == snap->flags.end()) {
+    if (!snap) {
+      out.error_code = ErrorCode::FlagNotFound;
+      out.reason = "DEFAULT";
+      impl_->watcher->Record(key, "boolean", "miss", "FLAG_NOT_FOUND");
+      impl_->otel->IncrementEvaluation("miss");
+      return out;
+    }
+    auto it = snap->flags.find(k);
+    if (it == snap->flags.end()) {
       out.error_code = ErrorCode::FlagNotFound;
       out.reason = "DEFAULT";
       impl_->watcher->Record(key, "boolean", "miss", "FLAG_NOT_FOUND");
