@@ -2,14 +2,14 @@
 cmake_minimum_required(VERSION 3.20)
 
 # Read 4-component base version from root VERSION when inside monorepo, or fall back to stamped release version.
-set(TOGGLE_BASE_VERSION "1.0.0.10")
+set(TOGGLE_BASE_VERSION "1.0.0.11")
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../VERSION")
   file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../../VERSION" _toggle_ver_lines LIMIT_COUNT 1)
   if(_toggle_ver_lines)
     string(STRIP "${_toggle_ver_lines}" TOGGLE_BASE_VERSION)
   endif()
 endif()
-set(TOGGLE_GIT_HASH "970e050" CACHE STRING "7-char lowercase git short SHA for 5-component Toggle version")
+set(TOGGLE_GIT_HASH "cc19124" CACHE STRING "7-char lowercase git short SHA for 5-component Toggle version")
 if(TOGGLE_GIT_HASH STREQUAL "0000000")
   find_package(Git QUIET)
   if(Git_FOUND)
