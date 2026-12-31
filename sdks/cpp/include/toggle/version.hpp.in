@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include <string_view>
+
+namespace toggle {
+
+inline constexpr std::string_view kSdkName = "toggle-cpp";
+inline constexpr std::string_view kSdkVersion = "@TOGGLE_SDK_VERSION@";
+inline constexpr std::string_view kBaseVersion = "@TOGGLE_BASE_VERSION@";
+
+// Returns Toggle's 5-component version string (e.g. "1.0.0.8.a1b2c3d") for User-Agent,
+// X-Toggle-SDK-Version, telemetry, and desktop About/footer surfaces.
+[[nodiscard]] inline constexpr std::string_view Version() noexcept {
+  return kSdkVersion;
+}
+
+}  // namespace toggle

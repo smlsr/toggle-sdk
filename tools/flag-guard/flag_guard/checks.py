@@ -9,6 +9,7 @@ from typing import Any
 from .config import ToggleRepoConfig
 from .jira import find
 from .models import (
+    ClientKeyLeakViolation,
     CodeReference,
     Finding,
     FlagRecord,
@@ -565,6 +566,34 @@ def check_reserved_context_violations(
                     "Remove caller-supplied reserved keys ('toggle', 'toggle.*', "
                     "'gofeatureflag.currentDateTime') and pass business subject attributes "
                     "(e.g., tenantId, userId, emailHash) so Toggle evaluates segments server-side."
+                ),
+            )
+        )
+    return findings
+
+
+def check_client_key_leaks(
+    violations: list[ClientKeyLeakViolation],
+) -> list[Finding]:
+    """Convert ADR-0031 non-client Toggle key leaks in C++ desktop code into error Findings."""
+    findings: list[Finding] = []
+    for v in violations:
+        findings.append(
+            Finding(
+                rule_id="desktop-client-key-leak",
+                severity="error",
+                message=(
+                    f"Privileged Toggle API key ({v.key_prefix}*) embedded in C++ desktop source "
+                    f"at {v.path}:{v.line}; native desktop binaries must ONLY use publishable "
+                    "tgl_client_* keys (ADR-0031)"
+                ),
+                flag_key="",
+                path=v.path,
+                line=v.line,
+                remediation=(
+                    "Replace the privileged key with a publishable Client Key (tgl_client_<env>_...) "
+                    "and authenticate desktop users with Mode A OIDC Bearer JWT or Mode B "
+                    "X-Toggle-Context-Token from your backend."
                 ),
             )
         )

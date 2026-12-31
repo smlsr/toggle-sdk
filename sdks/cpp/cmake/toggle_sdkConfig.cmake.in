@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MIT
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(Threads)
+find_dependency(nlohmann_json 3.10.0)
+if(@TOGGLE_ENABLE_DEFAULT_HTTP@ AND NOT WIN32)
+  find_dependency(CURL)
+endif()
+if(@TOGGLE_WITH_QT@)
+  find_dependency(Qt6 COMPONENTS Core Network)
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/toggle_sdkTargets.cmake")
+check_required_components(toggle_sdk)

@@ -6,13 +6,21 @@ import os
 import re
 import subprocess
 
-from .models import CodeReference, ReservedContextViolation, UnscannableCall
+from .models import (
+    ClientKeyLeakViolation,
+    CodeReference,
+    ReservedContextViolation,
+    UnscannableCall,
+)
 from .scanner import (
     ALL_EXTS,
     CODE_EXTS,
+    CPP_EXTS,
     _matches_exclude,
     is_test_file,
     keys_in,
+    scan_cpp_client_key_leaks,
+    scan_cpp_source,
     scan_go_source,
     scan_reserved_context_keys,
     scan_ts_source,
@@ -80,6 +88,9 @@ def added_references(
             elif lower.endswith((".ts", ".tsx", ".js", ".jsx")):
                 lang = "typescript"
                 found, unsc = scan_ts_source(content, current_path)
+            elif lower.endswith(CPP_EXTS):
+                lang = "cpp"
+                found, unsc = scan_cpp_source(content, current_path)
             elif lower.endswith((".yaml", ".yml")):
                 lang = "yaml"
                 found, unsc = scan_yaml_source(content, current_path)
@@ -196,6 +207,8 @@ def added_reserved_context_violations(
                 lang = "go"
             elif lower.endswith(".py"):
                 lang = "python"
+            elif lower.endswith(CPP_EXTS):
+                lang = "cpp"
             else:
                 lang = "typescript"
             entry = added_by_file.setdefault(current_path, (lang, {}))
@@ -243,5 +256,57 @@ def added_reserved_context_violations(
                             expression=v.expression,
                         )
                     )
+
+    return violations
+
+
+def added_client_key_leaks(
+    base: str,
+    cwd: str | None = None,
+    exclude_patterns: list[str] | None = None,
+) -> list[ClientKeyLeakViolation]:
+    """Return ADR-0031 non-client Toggle key leaks introduced in C++ files of base...HEAD."""
+    proc = subprocess.run(
+        ["git", "diff", "--unified=0", f"{base}...HEAD"],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        msg = proc.stderr.strip().splitlines()[0] if proc.stderr.strip() else "git diff failed"
+        raise RuntimeError(msg)
+
+    excludes = exclude_patterns or []
+    violations: list[ClientKeyLeakViolation] = []
+    current_path = ""
+    current_line = 0
+
+    for line in proc.stdout.splitlines():
+        if line.startswith("+++ b/"):
+            current_path = line[6:]
+            continue
+        if line.startswith("@@ "):
+            hm = HUNK_RE.match(line)
+            if hm:
+                current_line = int(hm.group(1))
+            continue
+        if line.startswith("+") and not line.startswith("+++"):
+            line_no = max(current_line, 1)
+            current_line += 1
+            if not current_path or not current_path.lower().endswith(CPP_EXTS):
+                continue
+            if is_test_file(current_path) or _matches_exclude(current_path, excludes):
+                continue
+            for v in scan_cpp_client_key_leaks(line[1:], current_path):
+                violations.append(
+                    ClientKeyLeakViolation(
+                        path=current_path,
+                        line=line_no,
+                        language=v.language,
+                        key_prefix=v.key_prefix,
+                        expression=v.expression,
+                    )
+                )
 
     return violations

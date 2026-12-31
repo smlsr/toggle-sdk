@@ -1,0 +1,29 @@
+{
+  "spec": "ADR-0031 Mode B X-Toggle-Context-Token (HS256 JWS Compact)",
+  "version": "1.0",
+  "vectors": [
+    {
+      "name": "valid-hos-production-enterprise-agent",
+      "secret": "0123456789abcdef0123456789abcdef",
+      "previousSecret": "fedcba9876543210fedcba9876543210",
+      "keyId": "v1",
+      "issuer": "hos-backend",
+      "projectKey": "hos",
+      "envKey": "production",
+      "subject": "usr-42",
+      "jti": "00000000-0000-4000-8000-000000000001",
+      "iat": 1767225600,
+      "ttlSeconds": 900,
+      "exp": 1767226500,
+      "context": {
+        "clientId": "acme-corp",
+        "email": "alice@acme.example",
+        "plan": "enterprise",
+        "roles": ["agent", "supervisor"],
+        "targetingKey": "usr-42",
+        "userId": "usr-42"
+      },
+      "expectedToken": "eyJhbGciOiJIUzI1NiIsInR5cCI6InRvZ2dsZS1kZXNrdG9wLWN0eCtqd3QiLCJraWQiOiJ2MSJ9.eyJpc3MiOiJob3MtYmFja2VuZCIsInN1YiI6InVzci00MiIsImF1ZCI6InRvZ2dsZTpvZnJlcDpob3M6cHJvZHVjdGlvbiIsImlhdCI6MTc2NzIyNTYwMCwiZXhwIjoxNzY3MjI2NTAwLCJqdGkiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJjdHgiOnsiY2xpZW50SWQiOiJhY21lLWNvcnAiLCJlbWFpbCI6ImFsaWNlQGFjbWUuZXhhbXBsZSIsInBsYW4iOiJlbnRlcnByaXNlIiwicm9sZXMiOlsiYWdlbnQiLCJzdXBlcnZpc29yIl0sInRhcmdldGluZ0tleSI6InVzci00MiIsInVzZXJJZCI6InVzci00MiJ9fQ.WdBnrZmCU80UJ2MzAbppFeEEkhj4Pwx6TMBHrhzbI-E"
+    }
+  ]
+}

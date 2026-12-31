@@ -128,6 +128,18 @@ export {
   type VerifiedClaims,
 } from "./scopes.js";
 export {
+  DEFAULT_DESKTOP_CONTEXT_TTL_SECONDS,
+  DESKTOP_CONTEXT_AUDIENCE_PREFIX,
+  DESKTOP_CONTEXT_TOKEN_TYPE,
+  MAX_DESKTOP_CONTEXT_TTL_SECONDS,
+  MIN_DESKTOP_CONTEXT_SECRET_BYTES,
+  signDesktopContextToken,
+  verifyDesktopContextToken,
+  type DesktopContextTokenClaims,
+  type DesktopContextTokenOptions,
+  type DesktopContextTokenResult,
+} from "./desktopContext.js";
+export {
   INSTRUMENTATION_SCOPE_NAME,
   VERSION,
   VERSION_HEADER,

@@ -9,7 +9,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@ttec/toggle-web": "file:../../packages/ttec-toggle-web-1.0.7.tgz",
+    "@ttec/toggle-web": "file:../../packages/ttec-toggle-web-1.0.8.tgz",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },

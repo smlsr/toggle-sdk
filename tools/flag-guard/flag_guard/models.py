@@ -42,6 +42,15 @@ class ReservedContextViolation:
 
 
 @dataclass(frozen=True)
+class ClientKeyLeakViolation:
+    path: str
+    line: int
+    language: str
+    key_prefix: str
+    expression: str
+
+
+@dataclass(frozen=True)
 class SegmentRecord:
     key: str
     tier: str = "standard"
@@ -114,6 +123,7 @@ class ScanSummary:
     references: dict[str, list[CodeReference]] = field(default_factory=dict)
     unscannable_calls: list[UnscannableCall] = field(default_factory=list)
     reserved_context_violations: list[ReservedContextViolation] = field(default_factory=list)
+    client_key_leak_violations: list[ClientKeyLeakViolation] = field(default_factory=list)
     scanned_files: int = 0
     scanned_files_by_language: dict[str, int] = field(default_factory=dict)
     go_mod_files: list[str] = field(default_factory=list)

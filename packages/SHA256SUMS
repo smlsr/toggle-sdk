@@ -1,5 +1,6 @@
-f995eb4abead2c471cb1f71c351d68e410a4374182e0bdfa156e59729f5db79b  release.json
-360d3c785104df842a3b3f2eb0c8eb2ebeed5829e94a69072feca05e1a8c7edb  ttec-toggle-node-1.0.7.tgz
-8d4f7336054e9a1a3c32ca8040a497434fc20abbed7b501f6b1a493b5baa8237  ttec-toggle-web-1.0.7.tgz
-192dfbc86bdc330bb8301d34cf4b84fe2cac0947363786b45160284c6028c9fe  ttec_toggle-1.0.0.7-py3-none-any.whl
-0ebc020d13f1ca43803e518cd42066c954a9693d85ad53b0049c389d086ad021  ttec_toggle_flag_guard-1.0.0.7-py3-none-any.whl
+b00800331bfd3cea17349992f0273bb587c8e6d50645b5124c59773032fc8766  release.json
+f0d5775fc856ca78a4050da35fb643dbbf0915f0874935c3239f56bc12e5fc68  toggle-cpp-sdk-1.0.8.tar.gz
+88bf526a82b3c5fde12375c7346c644442f701f409688e74ec2efdd743a84a12  ttec-toggle-node-1.0.8.tgz
+f6dcfa3dfb8acb93ac2089dc37247a38cd569f32d2998e49e7c72f9bae6a37bb  ttec-toggle-web-1.0.8.tgz
+695162f22bbda6fec9dcfe4ba958bd1b3ee61834559c9aea6fbb6c644bd42e10  ttec_toggle-1.0.0.8-py3-none-any.whl
+202006da2cb2f672292e875622dd2d6f478b1a0a1311ab1b41961a4f94cad310  ttec_toggle_flag_guard-1.0.0.8-py3-none-any.whl

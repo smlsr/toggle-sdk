@@ -10,9 +10,16 @@ import re
 from typing import Any
 import yaml
 
-from .models import CodeReference, ReservedContextViolation, ScanSummary, UnscannableCall
+from .models import (
+    ClientKeyLeakViolation,
+    CodeReference,
+    ReservedContextViolation,
+    ScanSummary,
+    UnscannableCall,
+)
 
-CODE_EXTS = (".go", ".py", ".ts", ".tsx", ".js", ".jsx")
+CPP_EXTS = (".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx", ".h")
+CODE_EXTS = (".go", ".py", ".ts", ".tsx", ".js", ".jsx") + CPP_EXTS
 YAML_EXTS = (".yaml", ".yml")
 ALL_EXTS = CODE_EXTS + YAML_EXTS
 
@@ -51,6 +58,16 @@ PY_CALL_RE = re.compile(
 TS_CALL_RE = re.compile(
     r"\b(?:use(?:Suspense)?Flag|(?:use|get)(?:Boolean|String|Number|Object)(?:Flag)?(?:Value|Details))\s*\(\s*([^,)\n]+)(?:\s*,\s*([^,)\n]+))?"
 )
+CPP_CALL_HEAD = re.compile(
+    r"\b(?:(?:Get)?(?:Boolean|String|Int|Integer|Double|Float|Object)(?:Value|Details|Evaluation)|WatchFlag|SubscribeFlag)\s*\("
+)
+# ADR-0031 guardrail: C++ desktop binaries must ONLY ever embed tgl_client_* keys.
+# Any non-client Toggle key prefix (tgl_sdk_, tgl_svc_, tgl_adm_, tgl_relay_, tgl_scim_, tgl_pat_)
+# embedded in C++ source/headers is a critical secret leak.
+CPP_FORBIDDEN_KEY_RE = re.compile(
+    r"""(?<![A-Za-z0-9_])(tgl_(?:sdk|svc|adm|relay|scim|pat)_)[A-Za-z0-9_-]{6,}"""
+)
+CPP_KEY_IGNORE_MARKER = "flag-guard:ignore-client-key-leak"
 
 ALLOW_LIST_HEADER_RE = re.compile(
     r"(?:browserFlags|BROWSER_FLAGS|browser_flags|BrowserFlags|allowList|ALLOW_LIST|allow_list)\b[^=\n]*[:=]"
@@ -217,7 +234,7 @@ def scan_reserved_context_keys(
     assignments in Go, TypeScript/JavaScript, and Python code (both single-line and
     multi-line object/map/struct literals, Go AddCustom calls, and JS/TS dot-assignments).
     """
-    if language not in ("go", "python", "typescript"):
+    if language not in ("go", "python", "typescript", "cpp"):
         return []
 
     raw_lines = text.splitlines()
@@ -329,12 +346,15 @@ def is_test_file(path: str) -> bool:
     if any(p in {"__tests__", "testdata"} for p in parts[:-1]):
         return True
     name = os.path.basename(norm)
-    if name.startswith("test_") and name.endswith(".py"):
+    if name.startswith("test_") and name.endswith((".py", ".cpp", ".cc", ".cxx", ".hpp", ".h")):
         return True
     if name.endswith(
         (
             "_test.go",
             "_test.py",
+            "_test.cpp",
+            "_test.cc",
+            "_test.cxx",
             ".test.ts",
             ".test.tsx",
             ".spec.ts",
@@ -671,6 +691,85 @@ def scan_ts_source(text: str, path: str) -> tuple[list[CodeReference], list[Unsc
     return refs, unscannable
 
 
+def scan_cpp_source(text: str, path: str) -> tuple[list[CodeReference], list[UnscannableCall]]:
+    """Scan C++ (.cpp/.cc/.cxx/.hpp/.h) source for Toggle Desktop SDK & OpenFeature C++ flag calls."""
+    refs: list[CodeReference] = []
+    unscannable: list[UnscannableCall] = []
+
+    cleaned_lines = [_strip_comments_go_ts(line) for line in text.splitlines()]
+    cleaned = "\n".join(cleaned_lines)
+
+    for match in CPP_CALL_HEAD.finditer(cleaned):
+        paren_idx = match.end() - 1
+        args = _split_call_args(cleaned, paren_idx)
+        if not args or len(args) < 1:
+            continue
+        # Skip C++ member function definitions/declarations (e.g., `bool BooleanValue(const std::string& key, ...)`).
+        first_arg = args[0].strip()
+        if not first_arg:
+            continue
+        if re.search(r"\b(?:const\s+)?(?:std::)?(?:string|string_view|char\s*\*|auto)\b", first_arg):
+            continue
+        # Skip method declarations inside classes/headers that follow a return type or `::`.
+        before = cleaned[max(0, match.start() - 40) : match.start()]
+        if re.search(r"(?:virtual|override|bool|int64_t|double|std::string|EvaluationDetails|nlohmann::json)\s+(?:\w+::)?$", before):
+            continue
+
+        line_no = _line_number_at(cleaned, match.start())
+        key = _extract_string_literal(first_arg)
+        if key is None:
+            unscannable.append(
+                UnscannableCall(
+                    path=path,
+                    line=line_no,
+                    language="cpp",
+                    expression=match.group(0) + first_arg + ")",
+                )
+            )
+            continue
+        has_default = False
+        default_val: Any = None
+        if len(args) >= 2:
+            has_default, default_val = _parse_literal(args[1])
+        refs.append(
+            CodeReference(
+                key=key,
+                path=path,
+                line=line_no,
+                language="cpp",
+                call_expression=match.group(0).rstrip("("),
+                default_value=default_val,
+                has_default=has_default,
+            )
+        )
+
+    return refs, unscannable
+
+
+def scan_cpp_client_key_leaks(text: str, path: str) -> list[ClientKeyLeakViolation]:
+    """Detect non-client Toggle API keys embedded in C++ desktop source/header files (ADR-0031)."""
+    violations: list[ClientKeyLeakViolation] = []
+    for line_no, raw_line in enumerate(text.splitlines(), 1):
+        if CPP_KEY_IGNORE_MARKER in raw_line:
+            continue
+        stripped = _strip_comments_go_ts(raw_line)
+        if not stripped.strip():
+            continue
+        for match in CPP_FORBIDDEN_KEY_RE.finditer(stripped):
+            prefix = match.group(1)
+            redacted = stripped.replace(match.group(0), f"{prefix}<REDACTED>")
+            violations.append(
+                ClientKeyLeakViolation(
+                    path=path,
+                    line=line_no,
+                    language="cpp",
+                    key_prefix=prefix,
+                    expression=redacted.strip(),
+                )
+            )
+    return violations
+
+
 def _scan_allow_list_blocks(cleaned: str, path: str, language: str) -> list[CodeReference]:
     refs: list[CodeReference] = []
     for match in ALLOW_LIST_HEADER_RE.finditer(cleaned):
@@ -855,6 +954,9 @@ def scan_file(
     elif lower.endswith((".ts", ".tsx", ".js", ".jsx")):
         lang = "typescript"
         refs, unscannable = scan_ts_source(text, path)
+    elif lower.endswith(CPP_EXTS):
+        lang = "cpp"
+        refs, unscannable = scan_cpp_source(text, path)
     elif lower.endswith(YAML_EXTS):
         lang = "yaml"
         refs, unscannable = scan_yaml_source(text, path)
@@ -893,6 +995,9 @@ def keys_in(text: str) -> set[str]:
         keys.add(r.key)
     ts_refs, _ = scan_ts_source(text, "<snippet>")
     for r in ts_refs:
+        keys.add(r.key)
+    cpp_refs, _ = scan_cpp_source(text, "<snippet>")
+    for r in cpp_refs:
         keys.add(r.key)
     return keys
 
@@ -933,12 +1038,16 @@ def scan_repository(
             for ref in refs:
                 summary.references.setdefault(ref.key, []).append(ref)
             summary.unscannable_calls.extend(unscannable)
-            if lang in ("go", "python", "typescript"):
+            if lang in ("go", "python", "typescript", "cpp"):
                 with open(full_path, "r", encoding="utf-8", errors="ignore") as fh:
                     text = fh.read()
                 summary.reserved_context_violations.extend(
                     scan_reserved_context_keys(text, full_path, lang)
                 )
+                if lang == "cpp":
+                    summary.client_key_leak_violations.extend(
+                        scan_cpp_client_key_leaks(text, full_path)
+                    )
 
     return summary
 

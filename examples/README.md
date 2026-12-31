@@ -54,7 +54,19 @@ PYTHONPATH=../../sdks/python/src python3 demo.py
 PYTHONPATH=../../sdks/python/src:. pytest -v
 ```
 
-### 5. `flag-guard` Static Verification (`examples/flag-guard`)
+### 5. Native C++17 Desktop (`examples/cpp-desktop`)
+
+```bash
+(
+  cmake -S examples/cpp-desktop -B /tmp/toggle-cpp-example
+  cmake --build /tmp/toggle-cpp-example --parallel
+  /tmp/toggle-cpp-example/cpp_desktop_demo
+)
+```
+
+Demonstrates the full 100% in-memory lifecycle (ADR-0031): pre-login `client_global` evaluation over a publishable `tgl_client_*` key, authenticated `SetAuthenticatedIdentity(...)` (Mode A OIDC Bearer JWT or Mode B `X-Toggle-Context-Token`), `ClearIdentity()` zero-byte RAM scrubbing on logout, OpenFeature C++ adapter, and Watcher telemetry.
+
+### 6. `flag-guard` Static Verification (`examples/flag-guard`)
 
 ```bash
 PYTHONPATH=tools/flag-guard python3 -m flag_guard.cli audit \

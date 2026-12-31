@@ -48,5 +48,6 @@ jobs:
           files: |
             packages/*.tgz
             packages/*.whl
+            packages/*.tar.gz
             packages/SHA256SUMS
             packages/release.json

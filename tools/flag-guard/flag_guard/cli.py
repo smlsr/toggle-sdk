@@ -11,13 +11,19 @@ from typing import Sequence
 import urllib.error
 
 from .checks import (
+    check_client_key_leaks,
     check_key,
     check_reserved_context_violations,
     check_segment_references,
     evaluate_catalog_policy,
 )
 from .config import load_repo_config
-from .diff import added_keys, added_references, added_reserved_context_violations
+from .diff import (
+    added_client_key_leaks,
+    added_keys,
+    added_references,
+    added_reserved_context_violations,
+)
 from .formats import render_output, upload_bitbucket_insights
 from .gomod import check_go_mod_files
 from .jira import Jira
@@ -153,6 +159,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         go_mod_files: list[str] = []
         unscannable_calls = []
         reserved_violations = []
+        client_key_leaks = []
 
         if args.mode == "pr":
             references, unscannable_calls, scanned_files = added_references(
@@ -168,6 +175,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                     cwd=args.root,
                     exclude_patterns=config.exclude,
                 )
+            client_key_leaks = added_client_key_leaks(
+                args.base,
+                cwd=args.root,
+                exclude_patterns=config.exclude,
+            )
             if config.check_go_mod and not args.no_gomod_check:
                 go_mod_files = _find_go_mod_files(args.root, exclude_patterns=config.exclude)
         else:
@@ -180,6 +192,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             references = summary.references
             unscannable_calls = summary.unscannable_calls
             reserved_violations = summary.reserved_context_violations
+            client_key_leaks = summary.client_key_leak_violations
             scanned_files = summary.scanned_files
             scanned_by_lang = summary.scanned_files_by_language
             go_mod_files = summary.go_mod_files
@@ -287,6 +300,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         # ADR-0030 reserved evaluation context key anti-spoofing check
         if config.check_reserved_context and not args.no_reserved_context_check and reserved_violations:
             findings.extend(check_reserved_context_violations(reserved_violations))
+
+        # ADR-0031 C++ desktop client key leak guardrail
+        if client_key_leaks:
+            findings.extend(check_client_key_leaks(client_key_leaks))
 
         # Segment reference validation (.toggle.yaml `segments:` and manifest `segments:`)
         if config.segments or manifest_segments or (loaded_catalog and any(r.segments for r in loaded_catalog.values())):
