@@ -1,63 +1,63 @@
 {
-  "version": "1.0.0.15.0f0e985",
-  "base": "1.0.0.15",
-  "git_hash": "0f0e985",
+  "version": "1.0.0.16.d99b186",
+  "base": "1.0.0.16",
+  "git_hash": "d99b186",
   "license": "MIT",
   "sourceContentSha256": "e1a85606bacce721872577d6ac445c8e08a8de4ad67a06380f5d453bbb2ba130",
   "target_repo": "smlsr/toggle-sdk",
   "tags": {
-    "semver": "v1.0.15",
-    "full": "v1.0.0.15.0f0e985",
-    "go_sdk": "sdks/go/v1.0.15",
+    "semver": "v1.0.16",
+    "full": "v1.0.0.16.d99b186",
+    "go_sdk": "sdks/go/v1.0.16",
     "major": "v1"
   },
-  "built_at": "2027-01-01T04:30:49Z",
+  "built_at": "2027-01-01T13:24:43Z",
   "packages": {
     "go": {
       "module": "github.com/smlsr/toggle-sdk/sdks/go",
-      "version": "v1.0.15",
-      "tag": "sdks/go/v1.0.15",
-      "install": "go get github.com/smlsr/toggle-sdk/sdks/go@v1.0.15"
+      "version": "v1.0.16",
+      "tag": "sdks/go/v1.0.16",
+      "install": "go get github.com/smlsr/toggle-sdk/sdks/go@v1.0.16"
     },
     "web": {
       "name": "@ttec/toggle-web",
-      "version": "1.0.15",
-      "file": "ttec-toggle-web-1.0.15.tgz",
-      "sha256": "952b41532b3a18c6f5fb9f18062dce943889524f6e7b445fe4011abaf4ce1ed4",
-      "raw_url": "https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.15/packages/ttec-toggle-web-1.0.15.tgz",
-      "release_url": "https://github.com/smlsr/toggle-sdk/releases/download/v1.0.15/ttec-toggle-web-1.0.15.tgz"
+      "version": "1.0.16",
+      "file": "ttec-toggle-web-1.0.16.tgz",
+      "sha256": "81e08996b57bfe1c78b9ee59e38065958905f4d8bf7c32f661701eb7ab8c7a7e",
+      "raw_url": "https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.16/packages/ttec-toggle-web-1.0.16.tgz",
+      "release_url": "https://github.com/smlsr/toggle-sdk/releases/download/v1.0.16/ttec-toggle-web-1.0.16.tgz"
     },
     "node": {
       "name": "@ttec/toggle-node",
-      "version": "1.0.15",
-      "file": "ttec-toggle-node-1.0.15.tgz",
-      "sha256": "5d8c6f42b301a84f36423561f1c01f2b496ff56d450d37cbbe8e9ec1be3fa4dd",
-      "raw_url": "https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.15/packages/ttec-toggle-node-1.0.15.tgz",
-      "release_url": "https://github.com/smlsr/toggle-sdk/releases/download/v1.0.15/ttec-toggle-node-1.0.15.tgz"
+      "version": "1.0.16",
+      "file": "ttec-toggle-node-1.0.16.tgz",
+      "sha256": "dfdc44b1e41cae69055acb02b3642ab0c78398356b0b11b9ccff7cfe62618d07",
+      "raw_url": "https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.16/packages/ttec-toggle-node-1.0.16.tgz",
+      "release_url": "https://github.com/smlsr/toggle-sdk/releases/download/v1.0.16/ttec-toggle-node-1.0.16.tgz"
     },
     "python": {
       "name": "ttec-toggle",
-      "version": "1.0.0.15",
-      "file": "ttec_toggle-1.0.0.15-py3-none-any.whl",
-      "sha256": "ab14393d1e3cf74862042b0ad7bb3dcb11db53b40cddb0c1c5aebbfd553c1a9c",
-      "raw_url": "https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.15/packages/ttec_toggle-1.0.0.15-py3-none-any.whl",
-      "release_url": "https://github.com/smlsr/toggle-sdk/releases/download/v1.0.15/ttec_toggle-1.0.0.15-py3-none-any.whl"
+      "version": "1.0.0.16",
+      "file": "ttec_toggle-1.0.0.16-py3-none-any.whl",
+      "sha256": "afab9fe0afc6cd28903fbed5d5a7f1108f3701d375253c529d52a1766211b6c0",
+      "raw_url": "https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.16/packages/ttec_toggle-1.0.0.16-py3-none-any.whl",
+      "release_url": "https://github.com/smlsr/toggle-sdk/releases/download/v1.0.16/ttec_toggle-1.0.0.16-py3-none-any.whl"
     },
     "flag_guard": {
       "name": "ttec-toggle-flag-guard",
-      "version": "1.0.0.15",
-      "file": "ttec_toggle_flag_guard-1.0.0.15-py3-none-any.whl",
-      "sha256": "f30298711052e548402ed3d4a5c011c8b743004b7109199197a941b6d776a9f2",
-      "raw_url": "https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.15/packages/ttec_toggle_flag_guard-1.0.0.15-py3-none-any.whl",
-      "release_url": "https://github.com/smlsr/toggle-sdk/releases/download/v1.0.15/ttec_toggle_flag_guard-1.0.0.15-py3-none-any.whl"
+      "version": "1.0.0.16",
+      "file": "ttec_toggle_flag_guard-1.0.0.16-py3-none-any.whl",
+      "sha256": "d7210f4b2957ee631199b588cc3cac9e304290f40ff5c57975a84cfe825e62c3",
+      "raw_url": "https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.16/packages/ttec_toggle_flag_guard-1.0.0.16-py3-none-any.whl",
+      "release_url": "https://github.com/smlsr/toggle-sdk/releases/download/v1.0.16/ttec_toggle_flag_guard-1.0.0.16-py3-none-any.whl"
     },
     "cpp": {
       "name": "toggle-desktop-sdk",
-      "version": "1.0.15",
-      "file": "toggle-cpp-sdk-1.0.15.tar.gz",
-      "sha256": "eabb8e3f4a4904cabf468ae4734845e83811616e6309f5b0729d20455700a739",
-      "raw_url": "https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.15/packages/toggle-cpp-sdk-1.0.15.tar.gz",
-      "release_url": "https://github.com/smlsr/toggle-sdk/releases/download/v1.0.15/toggle-cpp-sdk-1.0.15.tar.gz",
+      "version": "1.0.16",
+      "file": "toggle-cpp-sdk-1.0.16.tar.gz",
+      "sha256": "ae03d6124a37dbefd052263d0b3488c9037c2f92fdd260f586149c2a0229f267",
+      "raw_url": "https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.16/packages/toggle-cpp-sdk-1.0.16.tar.gz",
+      "release_url": "https://github.com/smlsr/toggle-sdk/releases/download/v1.0.16/toggle-cpp-sdk-1.0.16.tar.gz",
       "cmake_target": "toggle::desktop_sdk",
       "cmake_target_alias": "Toggle::toggle_cpp",
       "qt_target": "toggle::qt_integration",
@@ -65,11 +65,11 @@
     },
     "qt": {
       "name": "toggle-qt-sdk",
-      "version": "1.0.15",
-      "file": "toggle-qt-sdk-1.0.15.tar.gz",
-      "sha256": "aa3868fdbb816a9b2352c681d592d6a7c854d02435aefac20df9e7aa848a4e2b",
-      "raw_url": "https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.15/packages/toggle-qt-sdk-1.0.15.tar.gz",
-      "release_url": "https://github.com/smlsr/toggle-sdk/releases/download/v1.0.15/toggle-qt-sdk-1.0.15.tar.gz",
+      "version": "1.0.16",
+      "file": "toggle-qt-sdk-1.0.16.tar.gz",
+      "sha256": "1c20e308419edb23f964718d7bc1daf65eb7fb9e25bd8b4949e5a26c8786479e",
+      "raw_url": "https://raw.githubusercontent.com/smlsr/toggle-sdk/v1.0.16/packages/toggle-qt-sdk-1.0.16.tar.gz",
+      "release_url": "https://github.com/smlsr/toggle-sdk/releases/download/v1.0.16/toggle-qt-sdk-1.0.16.tar.gz",
       "cmake_target": "Toggle::toggle_qt",
       "cpp_target": "Toggle::toggle_cpp"
     }
