@@ -1,7 +1,7 @@
 {
   "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
   "name": "toggle-desktop-sdk",
-  "version-semver": "1.0.17",
+  "version-semver": "1.0.18",
   "description": "Toggle C++17/C++20 Zero-Trust Desktop Feature Flag SDK (100% In-Memory)",
   "homepage": "https://github.com/smlsr/toggle-sdk",
   "license": "MIT",
