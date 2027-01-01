@@ -9,8 +9,8 @@
 namespace toggle {
 
 inline constexpr std::string_view kSdkName = "toggle-cpp";
-inline constexpr std::string_view kSdkVersion = "1.0.0.18.794a4ba";
-inline constexpr std::string_view kBaseVersion = "1.0.0.18";
+inline constexpr std::string_view kSdkVersion = "1.0.0.19.f2652db";
+inline constexpr std::string_view kBaseVersion = "1.0.0.19";
 
 [[nodiscard]] inline constexpr std::string_view Version() noexcept {
   return kSdkVersion;
