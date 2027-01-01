@@ -14,6 +14,61 @@ export const METRIC_SEGMENTS_LOOKUP_DURATION = "toggle.segments.lookup.duration"
 export const METRIC_SEGMENTS_REPLICA_LAG = "toggle.segments.replica.lag_seconds";
 export const METRIC_SEGMENTS_STATUS = "toggle.segments.status";
 
+/** Default periodic OTel metric flush interval in milliseconds (5s, <= 10s for live telemetry). */
+export const DEFAULT_OTEL_FLUSH_INTERVAL_MS = 5000;
+
+function parseFlushIntervalMs(raw: string | undefined): number | undefined {
+  if (!raw) {
+    return undefined;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  if (/^\d+$/.test(trimmed)) {
+    const ms = Number.parseInt(trimmed, 10);
+    return Number.isFinite(ms) && ms > 0 ? ms : undefined;
+  }
+  const dur = /^(\d+(?:\.\d+)?)(ms|s|m)$/.exec(trimmed);
+  if (dur && dur[1] !== undefined && dur[2] !== undefined) {
+    const num = Number.parseFloat(dur[1]);
+    if (!Number.isFinite(num) || num <= 0) {
+      return undefined;
+    }
+    const unit = dur[2];
+    const mult = unit === "ms" ? 1 : unit === "s" ? 1000 : 60000;
+    const ms = Math.round(num * mult);
+    return ms > 0 ? ms : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Resolves the configured OTel metric flush interval in milliseconds from
+ * `TOGGLE_OTEL_FLUSH_INTERVAL_MS`, `TOGGLE_OTEL_FLUSH_INTERVAL`, or
+ * `OTEL_METRIC_EXPORT_INTERVAL` (supporting integer ms or durations like `5s`),
+ * defaulting to 5000ms.
+ */
+export function resolveOtelFlushIntervalMs(
+  overrideMs?: number,
+  env: Record<string, string | undefined> = typeof process !== "undefined" ? process.env : {},
+): number {
+  if (typeof overrideMs === "number" && Number.isFinite(overrideMs) && overrideMs > 0) {
+    return Math.round(overrideMs);
+  }
+  for (const key of [
+    "TOGGLE_OTEL_FLUSH_INTERVAL_MS",
+    "TOGGLE_OTEL_FLUSH_INTERVAL",
+    "OTEL_METRIC_EXPORT_INTERVAL",
+  ]) {
+    const parsed = parseFlushIntervalMs(env[key]);
+    if (parsed !== undefined) {
+      return parsed;
+    }
+  }
+  return DEFAULT_OTEL_FLUSH_INTERVAL_MS;
+}
+
 export type SegmentHealthStatus = "ok" | "stale" | "unavailable" | "not_configured";
 
 export interface RecordedNodeMetric {

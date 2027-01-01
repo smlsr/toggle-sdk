@@ -1,4 +1,4 @@
-export const VERSION = "1.0.0.13.a4a57b0";
+export const VERSION = "1.0.0.14.6c4c9d5";
 export const VERSION_HEADER = "X-Toggle-Version";
 export const INSTRUMENTATION_SCOPE_NAME = "@ttec/toggle-node";
 

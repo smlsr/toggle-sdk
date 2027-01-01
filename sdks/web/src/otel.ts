@@ -9,6 +9,17 @@ export const METRIC_FLAG_QUERIES = "toggle.sdk.flag.queries";
 export const METRIC_FLAG_MISSES = "toggle.sdk.flag.misses";
 export const METRIC_SEGMENTS_SPOOF_STRIPPED = "toggle.segments.spoof.stripped";
 
+/** Default periodic OTel metric flush interval in milliseconds (5s, <= 10s for live telemetry). */
+export const DEFAULT_OTEL_FLUSH_INTERVAL_MS = 5000;
+
+/** Resolves the OTel metric flush interval in milliseconds (default 5000ms). */
+export function resolveOtelFlushIntervalMs(overrideMs?: number): number {
+  if (typeof overrideMs === "number" && Number.isFinite(overrideMs) && overrideMs > 0) {
+    return Math.round(overrideMs);
+  }
+  return DEFAULT_OTEL_FLUSH_INTERVAL_MS;
+}
+
 export interface RecordedWebMetricEvent {
   readonly flagKey: string;
   readonly flagSet: string;

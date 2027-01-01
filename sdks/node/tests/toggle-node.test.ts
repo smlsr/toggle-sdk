@@ -14,6 +14,7 @@ import {
   fastifySnapshotHandler,
   formatCloudLogEntry,
   hashSensitiveValue,
+  resolveOtelFlushIntervalMs,
   serializeBootstrapScript,
   validateVersion,
   type ExpressResponseLike,
@@ -414,5 +415,14 @@ describe("@ttec/toggle-node", () => {
     await new Promise((r) => setTimeout(r, 80));
     expect(cRace.state()).toBe("off");
     expect(pollCalls).toBe(1);
+  });
+
+  it("parses OTel flush interval ms and duration strings strictly without 5s->5ms truncation", () => {
+    expect(resolveOtelFlushIntervalMs(undefined, {})).toBe(5000);
+    expect(resolveOtelFlushIntervalMs(undefined, { TOGGLE_OTEL_FLUSH_INTERVAL_MS: "2500" })).toBe(2500);
+    expect(resolveOtelFlushIntervalMs(undefined, { TOGGLE_OTEL_FLUSH_INTERVAL: "5s" })).toBe(5000);
+    expect(resolveOtelFlushIntervalMs(undefined, { TOGGLE_OTEL_FLUSH_INTERVAL_MS: "", OTEL_METRIC_EXPORT_INTERVAL: "3000" })).toBe(3000);
+    expect(resolveOtelFlushIntervalMs(undefined, { TOGGLE_OTEL_FLUSH_INTERVAL_MS: "5s" })).toBe(5000);
+    expect(resolveOtelFlushIntervalMs(undefined, { TOGGLE_OTEL_FLUSH_INTERVAL_MS: "bad" })).toBe(5000);
   });
 });

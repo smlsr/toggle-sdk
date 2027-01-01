@@ -27,6 +27,7 @@ from ttec_toggle.desktop_context import (
 )
 from ttec_toggle.evaluator import EvaluationDetails, LocalRuleEvaluator, evaluate_query
 from ttec_toggle.metrics import (
+    DEFAULT_OTEL_FLUSH_INTERVAL_MS,
     METRIC_EVALUATION_DURATION,
     METRIC_EVALUATIONS,
     METRIC_FLAG_MISSES,
@@ -40,6 +41,7 @@ from ttec_toggle.metrics import (
     CloudLoggingFormatter,
     State,
     ToggleMetrics,
+    resolve_otel_flush_interval_ms,
 )
 from ttec_toggle.ofrep import OFREPClient
 from ttec_toggle.sanitize import (
@@ -99,6 +101,7 @@ __all__ = [
     "CloudLoggingFormatter",
     "DEFAULT_DESKTOP_CONTEXT_TTL_SECONDS",
     "DEFAULT_MAX_WATCHER_UNKNOWN_KEYS",
+    "DEFAULT_OTEL_FLUSH_INTERVAL_MS",
     "DEFAULT_WATCHER_FLUSH_INTERVAL_SECONDS",
     "DESKTOP_CONTEXT_AUDIENCE_PREFIX",
     "DESKTOP_CONTEXT_TOKEN_TYPE",
@@ -154,6 +157,7 @@ __all__ = [
     "hash_sensitive_value",
     "init_flags",
     "is_reserved_context_key",
+    "resolve_otel_flush_interval_ms",
     "sanitize_evaluation_context",
     "shutdown",
     "sign_desktop_context_token",

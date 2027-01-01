@@ -28,6 +28,7 @@ from ttec_toggle import (
     VERSION_HEADER,
     bind_scope,
     flags_enabled,
+    resolve_otel_flush_interval_ms,
     hash_sensitive_value,
     init_flags,
     shutdown,
@@ -443,3 +444,18 @@ def test_unprovisioned_env_aliases_and_bootstrap_timeout(monkeypatch: Any) -> No
         release.set()
         server.shutdown()
         server.server_close()
+
+
+def test_resolve_otel_flush_interval_ms_parsing(monkeypatch: Any) -> None:
+    for key in ("TOGGLE_OTEL_FLUSH_INTERVAL_MS", "TOGGLE_OTEL_FLUSH_INTERVAL", "OTEL_METRIC_EXPORT_INTERVAL"):
+        monkeypatch.delenv(key, raising=False)
+    assert resolve_otel_flush_interval_ms() == 5000
+    monkeypatch.setenv("TOGGLE_OTEL_FLUSH_INTERVAL_MS", "2500")
+    assert resolve_otel_flush_interval_ms() == 2500
+    monkeypatch.setenv("TOGGLE_OTEL_FLUSH_INTERVAL_MS", "")
+    monkeypatch.setenv("TOGGLE_OTEL_FLUSH_INTERVAL", "5s")
+    assert resolve_otel_flush_interval_ms() == 5000
+    monkeypatch.setenv("TOGGLE_OTEL_FLUSH_INTERVAL", "1m")
+    assert resolve_otel_flush_interval_ms() == 60000
+    monkeypatch.setenv("TOGGLE_OTEL_FLUSH_INTERVAL", "invalid")
+    assert resolve_otel_flush_interval_ms() == 5000

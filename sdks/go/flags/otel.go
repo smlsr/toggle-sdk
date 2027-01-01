@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"os"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -344,8 +347,39 @@ func (m *Metrics) RecordState(ctx context.Context, s State) {
 	))
 }
 
-// NewOTLPMeterProvider creates an OTLP/HTTP OpenTelemetry MeterProvider pointed at endpoint.
+// DefaultOTelFlushInterval is the default periodic OTel metric export interval (5s, <= 10s for live telemetry).
+const DefaultOTelFlushInterval = 5 * time.Second
+
+// ResolveOTelFlushInterval reads TOGGLE_OTEL_FLUSH_INTERVAL, TOGGLE_OTEL_FLUSH_INTERVAL_MS,
+// or OTEL_METRIC_EXPORT_INTERVAL (accepting Go durations like "5s" or integer milliseconds like "5000")
+// and defaults to 5s.
+func ResolveOTelFlushInterval() time.Duration {
+	for _, key := range []string{"TOGGLE_OTEL_FLUSH_INTERVAL", "TOGGLE_OTEL_FLUSH_INTERVAL_MS", "OTEL_METRIC_EXPORT_INTERVAL"} {
+		raw := strings.TrimSpace(os.Getenv(key))
+		if raw == "" {
+			continue
+		}
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			return d
+		}
+		if ms, err := strconv.Atoi(raw); err == nil && ms > 0 {
+			return time.Duration(ms) * time.Millisecond
+		}
+	}
+	return DefaultOTelFlushInterval
+}
+
+// NewOTLPMeterProvider creates an OTLP/HTTP OpenTelemetry MeterProvider pointed at endpoint
+// using the configured OTel flush interval (default 5s).
 func NewOTLPMeterProvider(ctx context.Context, endpoint string, headers map[string]string) (*sdkmetric.MeterProvider, error) {
+	return NewOTLPMeterProviderWithInterval(ctx, endpoint, headers, ResolveOTelFlushInterval())
+}
+
+// NewOTLPMeterProviderWithInterval creates an OTLP/HTTP OpenTelemetry MeterProvider with an explicit periodic flush interval.
+func NewOTLPMeterProviderWithInterval(ctx context.Context, endpoint string, headers map[string]string, interval time.Duration) (*sdkmetric.MeterProvider, error) {
+	if interval <= 0 {
+		interval = ResolveOTelFlushInterval()
+	}
 	opts := []otlpmetrichttp.Option{
 		otlpmetrichttp.WithEndpointURL(endpoint),
 	}
@@ -357,7 +391,7 @@ func NewOTLPMeterProvider(ctx context.Context, endpoint string, headers map[stri
 		return nil, err
 	}
 	return sdkmetric.NewMeterProvider(
-		sdkmetric.WithReader(sdkmetric.NewPeriodicReader(exp)),
+		sdkmetric.WithReader(sdkmetric.NewPeriodicReader(exp, sdkmetric.WithInterval(interval))),
 	), nil
 }
 

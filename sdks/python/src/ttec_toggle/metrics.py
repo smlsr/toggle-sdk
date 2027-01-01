@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any
@@ -24,6 +25,37 @@ METRIC_SEGMENTS_LOOKUP_COUNT = "toggle.segments.lookup.count"
 METRIC_SEGMENTS_LOOKUP_DURATION = "toggle.segments.lookup.duration"
 METRIC_SEGMENTS_REPLICA_LAG = "toggle.segments.replica.lag_seconds"
 METRIC_SEGMENTS_STATUS = "toggle.segments.status"
+
+DEFAULT_OTEL_FLUSH_INTERVAL_MS = 5000
+
+
+def _parse_flush_interval_ms(raw: str) -> int | None:
+    s = raw.strip()
+    if not s:
+        return None
+    if s.isdigit():
+        val = int(s)
+        return val if val > 0 else None
+    for suffix, mult in (("ms", 1), ("s", 1000), ("m", 60000)):
+        if s.endswith(suffix):
+            num_part = s[: -len(suffix)]
+            try:
+                val = round(float(num_part) * mult)
+                return val if val > 0 else None
+            except ValueError:
+                return None
+    return None
+
+
+def resolve_otel_flush_interval_ms(override_ms: int | None = None) -> int:
+    """Resolve periodic OTel metric flush interval in milliseconds (default 5000ms)."""
+    if override_ms is not None and override_ms > 0:
+        return int(override_ms)
+    for key in ("TOGGLE_OTEL_FLUSH_INTERVAL_MS", "TOGGLE_OTEL_FLUSH_INTERVAL", "OTEL_METRIC_EXPORT_INTERVAL"):
+        parsed = _parse_flush_interval_ms(os.environ.get(key) or "")
+        if parsed is not None:
+            return parsed
+    return DEFAULT_OTEL_FLUSH_INTERVAL_MS
 
 
 class State(str, Enum):

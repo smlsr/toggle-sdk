@@ -36,6 +36,7 @@ export {
   type TypedSnapshotPayload,
 } from "./middleware.js";
 export {
+  DEFAULT_OTEL_FLUSH_INTERVAL_MS,
   METRIC_EVALUATION_DURATION,
   METRIC_EVALUATIONS,
   METRIC_FLAG_MISSES,
@@ -48,6 +49,7 @@ export {
   METRIC_SEGMENTS_STATUS,
   ToggleNodeMetrics,
   formatCloudLogEntry,
+  resolveOtelFlushIntervalMs,
   type CloudLogInput,
   type CloudLogSeverity,
   type RecordedNodeMetric,

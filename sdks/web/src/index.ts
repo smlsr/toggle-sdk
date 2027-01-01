@@ -7,6 +7,7 @@ export {
   resolveFlagsEnabled,
 } from "./client.js";
 export {
+  DEFAULT_OTEL_FLUSH_INTERVAL_MS,
   METRIC_EVALUATION_DURATION,
   METRIC_EVALUATIONS,
   METRIC_FLAG_MISSES,
@@ -14,6 +15,7 @@ export {
   METRIC_PROVIDER_STATE,
   METRIC_SEGMENTS_SPOOF_STRIPPED,
   ToggleWebMetrics,
+  resolveOtelFlushIntervalMs,
   type RecordedWebMetricEvent,
 } from "./otel.js";
 export {
