@@ -1,6 +1,6 @@
 {
   "name": "toggle-sdk",
-  "version-semver": "1.0.14",
+  "version-semver": "1.0.15",
   "description": "Toggle C++17/C++20 Zero-Trust Desktop Feature Flag SDK (100% In-Memory)",
   "homepage": "https://github.com/smlsr/toggle-sdk",
   "license": "MIT",
