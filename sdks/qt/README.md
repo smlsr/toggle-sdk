@@ -34,7 +34,7 @@ For legacy `qmake` (`.pro`) projects, include `sdks/qt/toggle_qt.pri` from a rep
 toggle::ToggleDesktopConfig cfg;
 cfg.endpoint = "https://flags.humanify.com";
 cfg.client_key = "tgl_client_prod_..."; // Publishable Client Key ONLY (never tgl_sdk_*)
-cfg.service_name = "my-qt-desktop";
+cfg.source_name = "my-qt-desktop"; // Transmitted as X-Toggle-Source-Name + X-Toggle-Service (or set TOGGLE_SOURCE_NAME)
 cfg.device_attributes = {{"appVersion", "2.4.0"}, {"os", "windows"}};
 
 auto* flags = new toggle::qt::Client(cfg, &app);

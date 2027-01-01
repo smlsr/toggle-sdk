@@ -34,6 +34,11 @@ struct ToggleDesktopConfig {
   // strictly rejected at ToggleDesktopClient::Create() time.
   std::string client_key;
 
+  // Preferred canonical Caller Source Name transmitted via X-Toggle-Source-Name,
+  // X-Toggle-Service, Flag Query Watcher JSON, and OTel toggle.source_name.
+  // When empty, resolves TOGGLE_SOURCE_NAME -> service_name -> TOGGLE_SERVICE_NAME -> OTEL_SERVICE_NAME.
+  std::string source_name;
+
   // Logical desktop application service name for Flag Query Watcher and OTel resource attributes.
   std::string service_name = "cpp-desktop-app";
 
@@ -79,6 +84,7 @@ struct ToggleDesktopConfig {
 // Client-side validation & sanitization helpers (also unit-tested directly).
 [[nodiscard]] bool IsForbiddenServerKeyPrefix(std::string_view key) noexcept;
 [[nodiscard]] bool IsDisabledEndpoint(std::string_view endpoint) noexcept;
+[[nodiscard]] std::string ResolveSourceName(const ToggleDesktopConfig& config);
 [[nodiscard]] std::map<std::string, std::string> SanitizeDeviceAttributes(
     const std::map<std::string, std::string>& attrs);
 

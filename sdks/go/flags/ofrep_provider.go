@@ -29,6 +29,7 @@ type OFREPProvider struct {
 type OFREPProviderConfig struct {
 	Endpoint    string
 	APIKey      string
+	SourceName  string
 	ServiceName string
 	HTTPClient  *http.Client
 	Metrics     *Metrics
@@ -62,7 +63,7 @@ func NewOFREPProvider(cfg OFREPProviderConfig) *OFREPProvider {
 	return &OFREPProvider{
 		baseURL:     strings.TrimRight(strings.TrimSpace(cfg.Endpoint), "/"),
 		apiKey:      strings.TrimSpace(cfg.APIKey),
-		serviceName: strings.TrimSpace(cfg.ServiceName),
+		serviceName: ResolveSourceName(cfg.SourceName, cfg.ServiceName, ""),
 		httpClient:  client,
 		metrics:     cfg.Metrics,
 		watcher:     cfg.Watcher,
@@ -318,6 +319,7 @@ func (p *OFREPProvider) applyHeaders(req *http.Request, valueKind string) {
 	req.Header.Set("User-Agent", UserAgent())
 	req.Header.Set("X-Toggle-SDK", "toggle-go/"+Version)
 	if p.serviceName != "" {
+		req.Header.Set("X-Toggle-Source-Name", p.serviceName)
 		req.Header.Set("X-Toggle-Service", p.serviceName)
 	}
 	if valueKind != "" {

@@ -706,6 +706,8 @@ type SegmentReplicaConfig struct {
 	// Endpoints /relay/v1/segments/{manifest,snapshot,delta,stream,lookup} are resolved beneath it.
 	Endpoint       string
 	APIKey         string
+	SourceName     string
+	ServiceName    string
 	HTTPClient     *http.Client
 	CacheDir       string
 	PollInterval   time.Duration
@@ -724,6 +726,7 @@ type SegmentReplica struct {
 	snap           atomic.Pointer[replicaSnapshot]
 	baseURL        string
 	apiKey         string
+	sourceName     string
 	httpClient     *http.Client
 	sseClient      *http.Client
 	cacheDir       string
@@ -811,6 +814,7 @@ func NewSegmentReplica(cfg SegmentReplicaConfig) *SegmentReplica {
 	r := &SegmentReplica{
 		baseURL:        baseURL,
 		apiKey:         strings.TrimSpace(cfg.APIKey),
+		sourceName:     ResolveSourceName(cfg.SourceName, cfg.ServiceName, ""),
 		httpClient:     httpClient,
 		sseClient:      sseClient,
 		cacheDir:       strings.TrimSpace(cfg.CacheDir),
@@ -1617,6 +1621,11 @@ func (r *SegmentReplica) cloneSnapshotWithSyncTime(cur *replicaSnapshot, t time.
 func (r *SegmentReplica) applyAuthHeaders(req *http.Request) {
 	req.Header.Set("User-Agent", UserAgent())
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("X-Toggle-SDK", "toggle-go/"+Version)
+	if r.sourceName != "" {
+		req.Header.Set("X-Toggle-Source-Name", r.sourceName)
+		req.Header.Set("X-Toggle-Service", r.sourceName)
+	}
 	if r.apiKey != "" {
 		req.Header.Set("X-API-Key", r.apiKey)
 		req.Header.Set("Authorization", "Bearer "+r.apiKey)
@@ -1634,6 +1643,11 @@ func (r *SegmentReplica) applyAuthHeadersForURL(req *http.Request) {
 	}
 	if strings.EqualFold(req.URL.Scheme, baseParsed.Scheme) &&
 		strings.EqualFold(req.URL.Host, baseParsed.Host) {
+		req.Header.Set("X-Toggle-SDK", "toggle-go/"+Version)
+		if r.sourceName != "" {
+			req.Header.Set("X-Toggle-Source-Name", r.sourceName)
+			req.Header.Set("X-Toggle-Service", r.sourceName)
+		}
 		req.Header.Set("X-API-Key", r.apiKey)
 		req.Header.Set("Authorization", "Bearer "+r.apiKey)
 	}

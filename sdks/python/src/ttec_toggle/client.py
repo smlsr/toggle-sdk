@@ -109,6 +109,7 @@ class ToggleProvider:
         self,
         *,
         service: str,
+        source_name: str | None = None,
         endpoint: str | None = None,
         api_key: str | None = None,
         flag_set: str | None = None,
@@ -132,6 +133,12 @@ class ToggleProvider:
         segment_replica: SegmentReplica | None = None,
     ) -> None:
         self.service = service
+        self.source_name = (
+            (source_name or "").strip()
+            or _resolve_env_first("TOGGLE_SOURCE_NAME")
+            or service.strip()
+            or _resolve_env_first("TOGGLE_SERVICE_NAME", "OTEL_SERVICE_NAME")
+        )
         self.flag_set = flag_set or os.getenv("TOGGLE_FLAG_SET") or service
         self.logger = logger or _LOGGER
         self.metrics = ToggleMetrics(flag_set=self.flag_set, meter_provider=meter_provider)
@@ -204,7 +211,8 @@ class ToggleProvider:
         self.watcher = WatcherTelemetry(
             endpoint=eff_watcher_ep,
             api_key=eff_key,
-            service_name=self.service,
+            source_name=self.source_name,
+            service_name=self.source_name,
             flush_interval_seconds=eff_watcher_interval,
             offline=(
                 offline
@@ -227,7 +235,7 @@ class ToggleProvider:
                 self._segment_replica = SegmentReplica(
                     endpoint=eff_seg_ep,
                     api_key=eff_key,
-                    service=self.service,
+                    service=self.source_name,
                     cache_dir=(
                         segments_cache_dir
                         if segments_cache_dir is not None
@@ -273,7 +281,8 @@ class ToggleProvider:
             ofrep = OFREPClient(
                 endpoint=eff_endpoint,
                 api_key=eff_key,
-                service_name=self.service,
+                source_name=self.source_name,
+                service_name=self.source_name,
                 metrics=self.metrics,
             )
             try:
@@ -303,6 +312,7 @@ class ToggleProvider:
             initial_flags=static_flags,
             endpoint=eff_endpoint,
             api_key=eff_key,
+            source_name=self.source_name,
             poll_interval_seconds=eff_poll,
             metrics=self.metrics,
             watcher=self.watcher,

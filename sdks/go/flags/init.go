@@ -31,6 +31,8 @@ type initConfig struct {
 	enabledOverride      *bool
 	pepper               string
 	domain               string
+	sourceName           string
+	serviceName          string
 	watcherEndpoint      string
 	watcherFlushInterval time.Duration
 	watcherEnabled       *bool
@@ -128,6 +130,37 @@ func WithPepper(pepper string) Option {
 // WithDomain sets an explicit OpenFeature client domain name.
 func WithDomain(domain string) Option {
 	return func(c *initConfig) { c.domain = domain }
+}
+
+// WithSourceName sets the canonical caller source name transmitted via X-Toggle-Source-Name
+// and X-Toggle-Service headers and stamped onto OTel telemetry (overrides TOGGLE_SOURCE_NAME).
+func WithSourceName(sourceName string) Option {
+	return func(c *initConfig) { c.sourceName = sourceName }
+}
+
+// WithServiceName is a backwards-compatible alias for setting the legacy serviceName fallback
+// (overrides TOGGLE_SERVICE_NAME and OTEL_SERVICE_NAME, while explicit WithSourceName and
+// TOGGLE_SOURCE_NAME continue to take precedence).
+func WithServiceName(serviceName string) Option {
+	return func(c *initConfig) { c.serviceName = serviceName }
+}
+
+// ResolveSourceName resolves the canonical caller source name with strict precedence:
+// explicit sourceName -> TOGGLE_SOURCE_NAME -> legacy serviceName -> TOGGLE_SERVICE_NAME -> OTEL_SERVICE_NAME -> fallback.
+func ResolveSourceName(sourceName, serviceName, fallback string) string {
+	for _, candidate := range []string{
+		sourceName,
+		os.Getenv("TOGGLE_SOURCE_NAME"),
+		serviceName,
+		os.Getenv("TOGGLE_SERVICE_NAME"),
+		os.Getenv("OTEL_SERVICE_NAME"),
+		fallback,
+	} {
+		if s := strings.TrimSpace(candidate); s != "" {
+			return s
+		}
+	}
+	return ""
 }
 
 // WithWatcherEndpoint configures the Toggle Watcher ingest URL (/ingest/v1/watcher).
@@ -390,6 +423,7 @@ func InitRuntime(ctx context.Context, app string, opts ...Option) *Runtime {
 	if cfg.domain == "" {
 		cfg.domain = "toggle-default"
 	}
+	cfg.sourceName = ResolveSourceName(cfg.sourceName, cfg.serviceName, cfg.domain)
 	if cfg.flagSet == "" {
 		cfg.flagSet = cfg.domain
 	}
@@ -397,7 +431,7 @@ func InitRuntime(ctx context.Context, app string, opts ...Option) *Runtime {
 		cfg.logger = slog.Default()
 	}
 
-	metrics, err := NewMetrics(cfg.meterProvider, cfg.flagSet)
+	metrics, err := NewMetricsWithSourceName(cfg.meterProvider, cfg.flagSet, cfg.sourceName)
 	if err != nil {
 		cfg.logger.Warn("toggle metrics initialization failed; continuing without metrics", "error", err.Error())
 	}
@@ -430,7 +464,8 @@ func InitRuntime(ctx context.Context, app string, opts ...Option) *Runtime {
 	}
 	if killSwitchOff {
 		rt.watcher = NewWatcherTelemetry(WatcherTelemetryConfig{
-			ServiceName: cfg.domain,
+			SourceName:  cfg.sourceName,
+			ServiceName: cfg.sourceName,
 			Offline:     true,
 		})
 		_ = openfeature.SetNamedProviderAndWait(cfg.domain, openfeature.NoopProvider{})
@@ -442,13 +477,15 @@ func InitRuntime(ctx context.Context, app string, opts ...Option) *Runtime {
 	// Static in-process flags work offline without endpoint or API key.
 	if cfg.staticFlags != nil && (cfg.offline || isDisabledValue(cfg.endpoint)) {
 		wt := NewWatcherTelemetry(WatcherTelemetryConfig{
-			ServiceName: cfg.domain,
+			SourceName:  cfg.sourceName,
+			ServiceName: cfg.sourceName,
 			Offline:     true,
 		})
 		rt.watcher = wt
 		rt.segReplica = cfg.segmentReplica
 		lp := NewLocalProvider(LocalProviderConfig{
 			InitialFlags: cfg.staticFlags,
+			SourceName:   cfg.sourceName,
 			Metrics:      metrics,
 			Watcher:      wt,
 			Segments:     cfg.segmentReplica,
@@ -464,7 +501,8 @@ func InitRuntime(ctx context.Context, app string, opts ...Option) *Runtime {
 	// Dormant by default when offline or endpoint is empty, unset, or "disabled".
 	if cfg.offline || isDisabledValue(cfg.endpoint) {
 		rt.watcher = NewWatcherTelemetry(WatcherTelemetryConfig{
-			ServiceName: cfg.domain,
+			SourceName:  cfg.sourceName,
+			ServiceName: cfg.sourceName,
 			Offline:     true,
 		})
 		_ = openfeature.SetNamedProviderAndWait(cfg.domain, openfeature.NoopProvider{})
@@ -480,7 +518,8 @@ func InitRuntime(ctx context.Context, app string, opts ...Option) *Runtime {
 			"version", Version,
 		)
 		rt.watcher = NewWatcherTelemetry(WatcherTelemetryConfig{
-			ServiceName: cfg.domain,
+			SourceName:  cfg.sourceName,
+			ServiceName: cfg.sourceName,
 			Offline:     true,
 		})
 		_ = openfeature.SetNamedProviderAndWait(cfg.domain, openfeature.NoopProvider{})
@@ -492,8 +531,8 @@ func InitRuntime(ctx context.Context, app string, opts ...Option) *Runtime {
 	watcherEP := strings.TrimSpace(cfg.watcherEndpoint)
 	watcherDisabled := cfg.watcherEnabled != nil && !*cfg.watcherEnabled
 	// In OFREP mode, every evaluation hits Toggle's OFREP endpoint with X-Toggle-SDK,
-	// X-Toggle-Service, and X-Toggle-Value-Kind headers so the server captures queries/misses
-	// directly. Disabling client-side /ingest/v1/watcher flushes in OFREP mode prevents double-counting.
+	// X-Toggle-Source-Name, X-Toggle-Service, and X-Toggle-Value-Kind headers so the server captures
+	// queries/misses directly. Disabling client-side /ingest/v1/watcher flushes in OFREP mode prevents double-counting.
 	if cfg.mode == ModeOFREP {
 		watcherDisabled = true
 	}
@@ -508,7 +547,8 @@ func InitRuntime(ctx context.Context, app string, opts ...Option) *Runtime {
 	wt := NewWatcherTelemetry(WatcherTelemetryConfig{
 		Endpoint:      watcherEP,
 		APIKey:        cfg.apiKey,
-		ServiceName:   cfg.domain,
+		SourceName:    cfg.sourceName,
+		ServiceName:   cfg.sourceName,
 		HTTPClient:    cfg.httpClient,
 		FlushInterval: cfg.watcherFlushInterval,
 		Offline:       cfg.offline || watcherDisabled,
@@ -529,7 +569,8 @@ func InitRuntime(ctx context.Context, app string, opts ...Option) *Runtime {
 		op := NewOFREPProvider(OFREPProviderConfig{
 			Endpoint:    cfg.endpoint,
 			APIKey:      cfg.apiKey,
-			ServiceName: cfg.domain,
+			SourceName:  cfg.sourceName,
+			ServiceName: cfg.sourceName,
 			HTTPClient:  cfg.httpClient,
 			Metrics:     metrics,
 		})
@@ -560,6 +601,7 @@ func InitRuntime(ctx context.Context, app string, opts ...Option) *Runtime {
 			segReplica = NewSegmentReplica(SegmentReplicaConfig{
 				Endpoint:     cfg.segmentsEndpoint,
 				APIKey:       cfg.apiKey,
+				SourceName:   cfg.sourceName,
 				HTTPClient:   cfg.httpClient,
 				CacheDir:     cfg.segmentsCacheDir,
 				PollInterval: cfg.segmentsPollInterval,
@@ -573,6 +615,7 @@ func InitRuntime(ctx context.Context, app string, opts ...Option) *Runtime {
 			InitialFlags: cfg.staticFlags,
 			Endpoint:     cfg.endpoint,
 			APIKey:       cfg.apiKey,
+			SourceName:   cfg.sourceName,
 			HTTPClient:   cfg.httpClient,
 			PollInterval: cfg.pollInterval,
 			Metrics:      metrics,

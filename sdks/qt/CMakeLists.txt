@@ -2,7 +2,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 # Read 4-component base version from root VERSION when inside monorepo, or fall back to stamped release version.
-set(TOGGLE_QT_BASE_VERSION "1.0.0.20")
+set(TOGGLE_QT_BASE_VERSION "1.0.0.21")
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../VERSION")
   file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../../VERSION" _toggle_qt_ver_lines LIMIT_COUNT 1)
   if(_toggle_qt_ver_lines)

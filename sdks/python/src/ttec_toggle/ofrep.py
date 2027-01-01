@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 import urllib.error
 import urllib.parse
@@ -29,6 +30,7 @@ class OFREPClient:
         *,
         endpoint: str,
         api_key: str,
+        source_name: str = "",
         service_name: str = "",
         timeout_seconds: float = 5.0,
         metrics: ToggleMetrics | None = None,
@@ -36,7 +38,13 @@ class OFREPClient:
     ) -> None:
         self._endpoint = endpoint.strip().rstrip("/")
         self._api_key = api_key.strip()
-        self._service_name = service_name.strip()
+        self._service_name = (
+            source_name.strip()
+            or (os.getenv("TOGGLE_SOURCE_NAME") or "").strip()
+            or service_name.strip()
+            or (os.getenv("TOGGLE_SERVICE_NAME") or "").strip()
+            or (os.getenv("OTEL_SERVICE_NAME") or "").strip()
+        )
         self._timeout = timeout_seconds
         self._metrics = metrics
         self._watcher = watcher
@@ -49,6 +57,7 @@ class OFREPClient:
             "X-Toggle-SDK": f"toggle-python/{VERSION}",
         }
         if self._service_name:
+            headers["X-Toggle-Source-Name"] = self._service_name
             headers["X-Toggle-Service"] = self._service_name
         if value_kind:
             headers["X-Toggle-Value-Kind"] = value_kind

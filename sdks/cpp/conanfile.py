@@ -5,7 +5,7 @@ from conan.tools.cmake import CMake, CMakeDeps, CMakeToolchain, cmake_layout
 
 class ToggleDesktopSdkConan(ConanFile):
     name = "toggle-desktop-sdk"
-    version = "1.0.20"
+    version = "1.0.21"
     license = "MIT"
     url = "https://github.com/smlsr/toggle-sdk"
     homepage = "https://github.com/smlsr/toggle-sdk"

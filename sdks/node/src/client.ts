@@ -31,6 +31,7 @@ import {
 
 export interface ToggleNodeClientOptions {
   readonly service: string;
+  readonly sourceName?: string;
   readonly endpoint?: string;
   readonly apiKey?: string;
   readonly flagSet?: string;
@@ -82,6 +83,7 @@ function parsePositiveMs(raw: string | undefined, fallback: number): number {
 
 export class ToggleNodeClient {
   public readonly service: string;
+  public readonly sourceName: string;
   public readonly flagSet: string;
   public readonly metrics: ToggleNodeMetrics;
   public readonly watcher: WatcherTelemetry;
@@ -105,6 +107,11 @@ export class ToggleNodeClient {
 
   constructor(options: ToggleNodeClientOptions) {
     this.service = options.service;
+    this.sourceName =
+      (options.sourceName ?? "").trim() ||
+      resolveEnvFirst("TOGGLE_SOURCE_NAME") ||
+      options.service.trim() ||
+      resolveEnvFirst("TOGGLE_SERVICE_NAME", "OTEL_SERVICE_NAME");
     this.flagSet = options.flagSet ?? (process.env["TOGGLE_FLAG_SET"]?.trim() || options.service);
     this.mode = options.mode ?? "local";
     this.endpoint = (
@@ -158,7 +165,8 @@ export class ToggleNodeClient {
     this.watcher = new WatcherTelemetry({
       endpoint: watcherEp,
       apiKey: this.apiKey,
-      serviceName: this.service,
+      sourceName: this.sourceName,
+      serviceName: this.sourceName,
       fetchImpl: this.fetchImpl,
       flushIntervalMs: watcherFlushIntervalMs,
       offline: this.offline || killOff || watcherDisabled || isDisabled(this.endpoint) || isDisabled(this.apiKey),
@@ -178,7 +186,7 @@ export class ToggleNodeClient {
         this.segmentReplica = new SegmentReplica({
           endpoint: segEndpoint,
           apiKey: this.apiKey,
-          service: this.service,
+          service: this.sourceName,
           cacheDir: options.segmentsCacheDir ?? resolveEnvFirst("TOGGLE_SEGMENTS_CACHE_DIR"),
           pollIntervalMs: options.segmentsPollIntervalMs,
           enableSse: options.segmentsSseEnabled,
@@ -221,6 +229,7 @@ export class ToggleNodeClient {
         initialFlags: options.staticFlags,
         endpoint: this.endpoint,
         apiKey: this.apiKey,
+        sourceName: this.sourceName,
         pollIntervalMs:
           options.pollIntervalMs ?? parsePositiveMs(process.env["TOGGLE_POLL_INTERVAL_MS"], 10_000),
         fetchImpl: this.fetchImpl,
@@ -616,8 +625,9 @@ export class ToggleNodeClient {
       "User-Agent": userAgent(),
       "X-Toggle-SDK": `toggle-node/${VERSION}`,
     };
-    if (this.service) {
-      h["X-Toggle-Service"] = this.service;
+    if (this.sourceName) {
+      h["X-Toggle-Source-Name"] = this.sourceName;
+      h["X-Toggle-Service"] = this.sourceName;
     }
     if (valueKind) {
       h["X-Toggle-Value-Kind"] = valueKind;

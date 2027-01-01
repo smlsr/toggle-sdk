@@ -20,6 +20,7 @@ export interface WatcherEvent {
 export interface WatcherBatchPayload {
   readonly sdk_name: string;
   readonly sdk_version: string;
+  readonly source_name: string;
   readonly service_name: string;
   readonly source: "sdk_ingest";
   readonly events: readonly WatcherEvent[];
@@ -28,6 +29,7 @@ export interface WatcherBatchPayload {
 export interface WatcherTelemetryOptions {
   readonly endpoint?: string;
   readonly apiKey?: string;
+  readonly sourceName?: string;
   readonly serviceName?: string;
   readonly fetchImpl?: typeof fetch;
   readonly flushIntervalMs?: number;
@@ -100,7 +102,16 @@ export class WatcherTelemetry {
     const rawEp = (options.endpoint ?? "").trim();
     this.endpoint = isDisabledString(rawEp) ? "" : rawEp;
     this.apiKey = (options.apiKey ?? "").trim();
-    this.serviceName = (options.serviceName ?? "").trim();
+    this.serviceName =
+      [
+        options.sourceName,
+        process.env["TOGGLE_SOURCE_NAME"],
+        options.serviceName,
+        process.env["TOGGLE_SERVICE_NAME"],
+        process.env["OTEL_SERVICE_NAME"],
+      ]
+        .map((v) => (v ?? "").trim())
+        .find((v) => v.length > 0) ?? "";
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
     this.flushIntervalMs =
       options.flushIntervalMs && options.flushIntervalMs > 0
@@ -202,6 +213,7 @@ export class WatcherTelemetry {
     const payload: WatcherBatchPayload = {
       sdk_name: "toggle-node",
       sdk_version: VERSION,
+      source_name: this.serviceName,
       service_name: this.serviceName,
       source: "sdk_ingest",
       events,
@@ -214,6 +226,7 @@ export class WatcherTelemetry {
       Authorization: `Bearer ${this.apiKey}`,
     };
     if (this.serviceName) {
+      headers["X-Toggle-Source-Name"] = this.serviceName;
       headers["X-Toggle-Service"] = this.serviceName;
     }
     const controller = typeof AbortController !== "undefined" ? new AbortController() : null;

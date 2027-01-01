@@ -48,6 +48,16 @@ std::string BuildOfrepRequestBody(const std::map<std::string, std::string>& devi
   return payload.dump();
 }
 
+void ApplyOfrepSourceHeaders(std::map<std::string, std::string>& headers,
+                             std::string_view source_name) {
+  if (source_name.empty()) {
+    return;
+  }
+  const std::string value(source_name);
+  headers["X-Toggle-Source-Name"] = value;
+  headers["X-Toggle-Service"] = value;
+}
+
 namespace {
 
 FlagValue ParseJsonFlagValue(const nlohmann::json& j) {

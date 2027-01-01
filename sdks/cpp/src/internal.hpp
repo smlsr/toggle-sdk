@@ -47,6 +47,9 @@ struct OfrepBulkParseResult {
 [[nodiscard]] std::string BuildOfrepRequestBody(
     const std::map<std::string, std::string>& device_attributes);
 
+void ApplyOfrepSourceHeaders(std::map<std::string, std::string>& headers,
+                             std::string_view source_name);
+
 [[nodiscard]] OfrepBulkParseResult ParseOfrepBulkResponse(std::string_view json_body);
 
 [[nodiscard]] std::string JoinUrl(std::string_view base, std::string_view path);

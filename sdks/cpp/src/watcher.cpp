@@ -107,6 +107,7 @@ std::string WatcherCollector::DrainPayloadJson() {
   nlohmann::json payload = {
       {"sdk_name", std::string(kSdkName)},
       {"sdk_version", std::string(Version())},
+      {"source_name", service_name_},
       {"service_name", service_name_},
       {"source", "sdk_ingest"},
       {"events", std::move(events)},
@@ -136,6 +137,7 @@ void WatcherCollector::Flush() {
   req.headers["X-Toggle-SDK"] = std::string(kSdkName) + "/" + std::string(Version());
   req.headers["X-Toggle-SDK-Version"] = std::string(Version());
   req.headers["User-Agent"] = std::string(kSdkName) + "/" + std::string(Version());
+  ApplyOfrepSourceHeaders(req.headers, service_name_);
   (void)transport_->Send(req);
 }
 

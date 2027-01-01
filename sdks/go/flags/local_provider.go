@@ -35,6 +35,7 @@ type LocalProvider struct {
 	logger       *slog.Logger
 	endpoint     string
 	apiKey       string
+	sourceName   string
 	httpClient   *http.Client
 	pollInterval time.Duration
 
@@ -48,6 +49,8 @@ type LocalProviderConfig struct {
 	InitialFlags FlagDocument
 	Endpoint     string
 	APIKey       string
+	SourceName   string
+	ServiceName  string
 	HTTPClient   *http.Client
 	PollInterval time.Duration
 	Metrics      *Metrics
@@ -79,6 +82,7 @@ func NewLocalProvider(cfg LocalProviderConfig) *LocalProvider {
 		logger:       logger,
 		endpoint:     strings.TrimRight(strings.TrimSpace(cfg.Endpoint), "/"),
 		apiKey:       strings.TrimSpace(cfg.APIKey),
+		sourceName:   ResolveSourceName(cfg.SourceName, cfg.ServiceName, ""),
 		httpClient:   client,
 		pollInterval: poll,
 		stopCh:       make(chan struct{}),
@@ -143,6 +147,11 @@ func (p *LocalProvider) Refresh(ctx context.Context) error {
 	}
 	req.Header.Set("User-Agent", UserAgent())
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("X-Toggle-SDK", "toggle-go/"+Version)
+	if p.sourceName != "" {
+		req.Header.Set("X-Toggle-Source-Name", p.sourceName)
+		req.Header.Set("X-Toggle-Service", p.sourceName)
+	}
 	if p.apiKey != "" {
 		req.Header.Set("X-API-Key", p.apiKey)
 		req.Header.Set("Authorization", "Bearer "+p.apiKey)

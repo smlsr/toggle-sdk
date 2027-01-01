@@ -198,11 +198,15 @@ export class ToggleWebClient {
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
     this.eventSourceFactory = options.eventSourceFactory;
     this.runtimeConfig = options.runtimeConfig;
-    this.serviceName = (options.serviceName ?? options.flagSet ?? "web").trim();
+    this.serviceName =
+      [options.sourceName, options.serviceName, options.flagSet, "web"]
+        .map((v) => (v ?? "").trim())
+        .find((v) => v.length > 0) ?? "web";
     this.offline = Boolean(options.offline);
 
     this.metrics = new ToggleWebMetrics({
       flagSet: options.flagSet ?? "web",
+      sourceName: this.serviceName,
       otlpEndpoint: options.otlpMetricsEndpoint,
       fetchImpl: this.fetchImpl,
     });
@@ -223,6 +227,7 @@ export class ToggleWebClient {
     this.watcher = new WatcherTelemetry({
       endpoint: watcherEp,
       apiKey: options.watcherApiKey,
+      sourceName: this.serviceName,
       serviceName: this.serviceName,
       getToken: this.getToken,
       fetchImpl: this.fetchImpl,
@@ -402,7 +407,12 @@ export class ToggleWebClient {
 
       const headers: Record<string, string> = {
         Accept: "application/json",
+        "X-Toggle-SDK": `toggle-web/${VERSION}`,
       };
+      if (this.serviceName) {
+        headers["X-Toggle-Source-Name"] = this.serviceName;
+        headers["X-Toggle-Service"] = this.serviceName;
+      }
       if (token) {
         headers["Authorization"] = `Bearer ${token}`;
       }
@@ -430,10 +440,6 @@ export class ToggleWebClient {
           break;
         case "ofrep": {
           headers["Content-Type"] = "application/json";
-          headers["X-Toggle-SDK"] = `toggle-web/${VERSION}`;
-          if (this.serviceName) {
-            headers["X-Toggle-Service"] = this.serviceName;
-          }
           const rawCtx = this.getContext ? this.getContext() : {};
           const { clean, stripped } = sanitizeEvaluationContext(rawCtx);
           if (stripped > 0) {

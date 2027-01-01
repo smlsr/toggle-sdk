@@ -33,6 +33,7 @@ export interface RecordedWebMetricEvent {
 
 export class ToggleWebMetrics {
   private readonly flagSet: string;
+  private readonly sourceName: string;
   private readonly evaluations: Counter;
   private readonly duration: Histogram;
   private readonly flagQueries: Counter;
@@ -46,11 +47,13 @@ export class ToggleWebMetrics {
 
   constructor(options: {
     flagSet: string;
+    sourceName?: string;
     meterProvider?: MeterProvider;
     otlpEndpoint?: string;
     fetchImpl?: typeof fetch;
   }) {
     this.flagSet = options.flagSet;
+    this.sourceName = (options.sourceName ?? "").trim();
     this.otlpEndpoint = options.otlpEndpoint;
     this.fetchImpl = options.fetchImpl;
     const provider = options.meterProvider ?? metrics.getMeterProvider();
@@ -188,14 +191,21 @@ export class ToggleWebMetrics {
       key,
       value: { stringValue: value },
     }));
+    const resourceAttrs: Array<{ key: string; value: { stringValue: string } }> = [
+      { key: "telemetry.sdk.name", value: { stringValue: "toggle-web" } },
+      { key: "toggle.sdk.version", value: { stringValue: VERSION } },
+    ];
+    if (this.sourceName) {
+      resourceAttrs.push(
+        { key: "service.name", value: { stringValue: this.sourceName } },
+        { key: "toggle.source_name", value: { stringValue: this.sourceName } },
+      );
+    }
     const payload = {
       resourceMetrics: [
         {
           resource: {
-            attributes: [
-              { key: "telemetry.sdk.name", value: { stringValue: INSTRUMENTATION_SCOPE_NAME } },
-              { key: "toggle.sdk.version", value: { stringValue: VERSION } },
-            ],
+            attributes: resourceAttrs,
           },
           scopeMetrics: [
             {
@@ -210,6 +220,7 @@ export class ToggleWebMetrics {
                 },
                 {
                   name: METRIC_EVALUATION_DURATION,
+                  unit: "us",
                   gauge: {
                     dataPoints: [{ asDouble: durationUs, timeUnixNano: nowNs, attributes: otlpAttributes }],
                   },
@@ -221,9 +232,17 @@ export class ToggleWebMetrics {
       ],
     };
     try {
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        "X-Toggle-SDK": `toggle-web/${VERSION}`,
+      };
+      if (this.sourceName) {
+        headers["X-Toggle-Source-Name"] = this.sourceName;
+        headers["X-Toggle-Service"] = this.sourceName;
+      }
       await this.fetchImpl(this.otlpEndpoint, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify(payload),
       });
     } catch {

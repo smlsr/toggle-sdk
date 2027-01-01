@@ -23,6 +23,7 @@ std::shared_ptr<IHttpTransport> CreateDefaultHttpTransport() { return nullptr; }
 
 struct ToggleDesktopClient::Impl {
   ToggleDesktopConfig config;
+  std::string resolved_source_name;
   std::shared_ptr<IHttpTransport> transport;
   std::unique_ptr<detail::WatcherCollector> watcher;
   std::unique_ptr<detail::OtelMetricsExporter> otel;
@@ -117,6 +118,7 @@ struct ToggleDesktopClient::Impl {
 
   Impl(ToggleDesktopConfig cfg, std::shared_ptr<IHttpTransport> tx)
       : config(std::move(cfg)),
+        resolved_source_name(ResolveSourceName(config)),
         transport(std::move(tx)),
         global_snapshot(std::make_shared<detail::FlagSnapshot>()),
         active_snapshot(global_snapshot),
@@ -127,11 +129,11 @@ struct ToggleDesktopClient::Impl {
             : detail::JoinUrl(config.endpoint, config.watcher_ingest_path);
     watcher = std::make_unique<detail::WatcherCollector>(
         config.watcher_enabled && !IsDisabledEndpoint(config.endpoint), watcher_url,
-        config.client_key, config.service_name, config.watcher_max_unknown_keys,
+        config.client_key, resolved_source_name, config.watcher_max_unknown_keys,
         config.request_timeout, config.spki_pins, config.mtls, transport);
 
     otel = std::make_unique<detail::OtelMetricsExporter>(
-        config.otel_metrics_endpoint, config.client_key, config.service_name,
+        config.otel_metrics_endpoint, config.client_key, resolved_source_name,
         config.request_timeout, config.spki_pins, config.mtls, transport);
   }
 
@@ -311,6 +313,7 @@ struct ToggleDesktopClient::Impl {
     req.headers["X-Toggle-SDK"] = std::string(kSdkName) + "/" + std::string(Version());
     req.headers["X-Toggle-SDK-Version"] = std::string(Version());
     req.headers["User-Agent"] = std::string(kSdkName) + "/" + std::string(Version());
+    detail::ApplyOfrepSourceHeaders(req.headers, resolved_source_name);
     if (mode == AuthMode::OidcBearerJwt) {
       req.headers["Authorization"] = "Bearer " + std::string(detached_token.View());
     } else if (mode == AuthMode::SignedContextToken) {
@@ -388,6 +391,7 @@ struct ToggleDesktopClient::Impl {
       req.headers["X-Toggle-SDK"] = std::string(kSdkName) + "/" + std::string(Version());
       req.headers["X-Toggle-SDK-Version"] = std::string(Version());
       req.headers["User-Agent"] = std::string(kSdkName) + "/" + std::string(Version());
+      detail::ApplyOfrepSourceHeaders(req.headers, resolved_source_name);
       if (!etag_copy.empty()) {
         req.headers["If-None-Match"] = etag_copy;
       }

@@ -38,6 +38,7 @@ type WatcherEvent struct {
 type WatcherBatchPayload struct {
 	SDKName     string         `json:"sdk_name"`
 	SDKVersion  string         `json:"sdk_version"`
+	SourceName  string         `json:"source_name,omitempty"`
 	ServiceName string         `json:"service_name"`
 	Source      string         `json:"source"`
 	Events      []WatcherEvent `json:"events"`
@@ -60,6 +61,7 @@ type watcherBucket struct {
 type WatcherTelemetryConfig struct {
 	Endpoint      string
 	APIKey        string
+	SourceName    string
 	ServiceName   string
 	HTTPClient    *http.Client
 	FlushInterval time.Duration
@@ -109,7 +111,7 @@ func NewWatcherTelemetry(cfg WatcherTelemetryConfig) *WatcherTelemetry {
 	return &WatcherTelemetry{
 		endpoint:      ep,
 		apiKey:        strings.TrimSpace(cfg.APIKey),
-		serviceName:   strings.TrimSpace(cfg.ServiceName),
+		serviceName:   ResolveSourceName(cfg.SourceName, cfg.ServiceName, ""),
 		httpClient:    client,
 		flushInterval: interval,
 		maxUnknown:    maxUnk,
@@ -236,6 +238,7 @@ func (w *WatcherTelemetry) Flush(ctx context.Context) error {
 	payload, err := json.Marshal(WatcherBatchPayload{
 		SDKName:     "toggle-go",
 		SDKVersion:  Version,
+		SourceName:  w.serviceName,
 		ServiceName: w.serviceName,
 		Source:      "sdk_ingest",
 		Events:      events,
@@ -251,6 +254,7 @@ func (w *WatcherTelemetry) Flush(ctx context.Context) error {
 	req.Header.Set("User-Agent", UserAgent())
 	req.Header.Set("X-Toggle-SDK", "toggle-go/"+Version)
 	if w.serviceName != "" {
+		req.Header.Set("X-Toggle-Source-Name", w.serviceName)
 		req.Header.Set("X-Toggle-Service", w.serviceName)
 	}
 	req.Header.Set("X-API-Key", w.apiKey)

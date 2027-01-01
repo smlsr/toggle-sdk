@@ -17,6 +17,7 @@ import (
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
 	"go.opentelemetry.io/otel/metric"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	sdkresource "go.opentelemetry.io/otel/sdk/resource"
 )
 
 const (
@@ -50,6 +51,7 @@ var DurationBucketsUS = []float64{
 // Metrics holds the OpenTelemetry metric instruments emitted by the Toggle Go SDK.
 type Metrics struct {
 	flagSet          string
+	sourceName       string
 	evaluations      metric.Int64Counter
 	durationUS       metric.Float64Histogram
 	stateGauge       metric.Int64Gauge
@@ -65,13 +67,27 @@ type Metrics struct {
 // NewMetrics constructs the SDK's OpenTelemetry metric instruments using the given MeterProvider.
 // If mp is nil, the global otel.GetMeterProvider() is used.
 func NewMetrics(mp metric.MeterProvider, flagSet string) (*Metrics, error) {
+	return NewMetricsWithSourceName(mp, flagSet, ResolveSourceName("", "", ""))
+}
+
+// NewMetricsWithSourceName constructs the SDK's OpenTelemetry metric instruments with an explicit
+// caller source name stamped onto instrumentation scope and evaluation attributes.
+func NewMetricsWithSourceName(mp metric.MeterProvider, flagSet, sourceName string) (*Metrics, error) {
 	if mp == nil {
 		mp = otel.GetMeterProvider()
+	}
+	sourceName = strings.TrimSpace(sourceName)
+	scopeAttrs := []attribute.KeyValue{attribute.String("toggle.sdk.version", Version)}
+	if sourceName != "" {
+		scopeAttrs = append(scopeAttrs,
+			attribute.String("toggle.source_name", sourceName),
+			attribute.String("service.name", sourceName),
+		)
 	}
 	meter := mp.Meter(
 		InstrumentationScopeName,
 		metric.WithInstrumentationVersion(Version),
-		metric.WithInstrumentationAttributes(attribute.String("toggle.sdk.version", Version)),
+		metric.WithInstrumentationAttributes(scopeAttrs...),
 	)
 
 	evaluations, err := meter.Int64Counter(
@@ -165,6 +181,7 @@ func NewMetrics(mp metric.MeterProvider, flagSet string) (*Metrics, error) {
 
 	return &Metrics{
 		flagSet:          flagSet,
+		sourceName:       sourceName,
 		evaluations:      evaluations,
 		durationUS:       durationUS,
 		stateGauge:       stateGauge,
@@ -311,6 +328,9 @@ func (m *Metrics) RecordEvaluation(
 		attribute.String("feature_flag.result.reason", reason),
 		attribute.String("toggle.sdk.version", Version),
 	}
+	if m.sourceName != "" {
+		attrs = append(attrs, attribute.String("toggle.source_name", m.sourceName))
+	}
 	if errorType != "" {
 		attrs = append(attrs, attribute.String("error.type", errorType))
 	}
@@ -390,9 +410,21 @@ func NewOTLPMeterProviderWithInterval(ctx context.Context, endpoint string, head
 	if err != nil {
 		return nil, err
 	}
-	return sdkmetric.NewMeterProvider(
+	mpOpts := []sdkmetric.Option{
 		sdkmetric.WithReader(sdkmetric.NewPeriodicReader(exp, sdkmetric.WithInterval(interval))),
-	), nil
+	}
+	resAttrs := []attribute.KeyValue{
+		attribute.String("telemetry.sdk.name", "toggle-go"),
+		attribute.String("toggle.sdk.version", Version),
+	}
+	if src := ResolveSourceName("", "", ""); src != "" {
+		resAttrs = append(resAttrs,
+			attribute.String("service.name", src),
+			attribute.String("toggle.source_name", src),
+		)
+	}
+	mpOpts = append(mpOpts, sdkmetric.WithResource(sdkresource.NewSchemaless(resAttrs...)))
+	return sdkmetric.NewMeterProvider(mpOpts...), nil
 }
 
 type hookStartKey struct{}

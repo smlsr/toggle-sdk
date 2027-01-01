@@ -767,6 +767,7 @@ class SegmentReplica:
             "X-Toggle-SDK": f"toggle-python/{VERSION}",
         }
         if self._service:
+            h["X-Toggle-Source-Name"] = self._service
             h["X-Toggle-Service"] = self._service
         if self._api_key:
             h["X-API-Key"] = self._api_key
@@ -780,6 +781,7 @@ class SegmentReplica:
             "User-Agent": user_agent(),
         }
         if self._service:
+            h["X-Toggle-Source-Name"] = self._service
             h["X-Toggle-Service"] = self._service
         if self._api_key and self._endpoint:
             base_p = urllib.parse.urlparse(self._endpoint)

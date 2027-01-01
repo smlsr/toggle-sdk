@@ -8,7 +8,7 @@ import {
   type FlagValue,
 } from "./scopes.js";
 import type { BigSegmentsStatus, SegmentReplica } from "./segments.js";
-import { userAgent } from "./version.js";
+import { userAgent, VERSION } from "./version.js";
 import { classifyWatcherOutcome, type WatcherTelemetry } from "./watcher.js";
 
 export interface GOFFRule {
@@ -802,6 +802,7 @@ export class LocalRuleEvaluator {
   private etag = "";
   private readonly endpoint: string;
   private readonly apiKey: string;
+  private readonly sourceName: string;
   private readonly pollIntervalMs: number;
   private readonly fetchImpl: typeof fetch;
   private readonly metrics?: ToggleNodeMetrics;
@@ -813,6 +814,7 @@ export class LocalRuleEvaluator {
     initialFlags?: GOFFFlagDocument;
     endpoint?: string;
     apiKey?: string;
+    sourceName?: string;
     pollIntervalMs?: number;
     fetchImpl?: typeof fetch;
     metrics?: ToggleNodeMetrics;
@@ -822,6 +824,15 @@ export class LocalRuleEvaluator {
     this.flags = { ...(options.initialFlags ?? {}) };
     this.endpoint = (options.endpoint ?? "").trim().replace(/\/+$/, "");
     this.apiKey = (options.apiKey ?? "").trim();
+    this.sourceName =
+      [
+        options.sourceName,
+        process.env["TOGGLE_SOURCE_NAME"],
+        process.env["TOGGLE_SERVICE_NAME"],
+        process.env["OTEL_SERVICE_NAME"],
+      ]
+        .map((v) => (v ?? "").trim())
+        .find((v) => v.length > 0) ?? "";
     this.pollIntervalMs = options.pollIntervalMs ?? 10_000;
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
     this.metrics = options.metrics;
@@ -857,7 +868,12 @@ export class LocalRuleEvaluator {
     const headers: Record<string, string> = {
       Accept: "application/json",
       "User-Agent": userAgent(),
+      "X-Toggle-SDK": `toggle-node/${VERSION}`,
     };
+    if (this.sourceName) {
+      headers["X-Toggle-Source-Name"] = this.sourceName;
+      headers["X-Toggle-Service"] = this.sourceName;
+    }
     if (this.apiKey) {
       headers["X-API-Key"] = this.apiKey;
       headers["Authorization"] = `Bearer ${this.apiKey}`;

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 import urllib.parse
 import urllib.request
@@ -82,6 +83,7 @@ class WatcherTelemetry:
         *,
         endpoint: str = "",
         api_key: str = "",
+        source_name: str = "",
         service_name: str = "",
         flush_interval_seconds: float = DEFAULT_WATCHER_FLUSH_INTERVAL_SECONDS,
         max_unknown: int = DEFAULT_MAX_WATCHER_UNKNOWN_KEYS,
@@ -90,7 +92,13 @@ class WatcherTelemetry:
     ) -> None:
         self._endpoint = "" if _is_disabled(endpoint) else endpoint.strip()
         self._api_key = api_key.strip()
-        self._service_name = service_name.strip()
+        self._service_name = (
+            source_name.strip()
+            or (os.getenv("TOGGLE_SOURCE_NAME") or "").strip()
+            or service_name.strip()
+            or (os.getenv("TOGGLE_SERVICE_NAME") or "").strip()
+            or (os.getenv("OTEL_SERVICE_NAME") or "").strip()
+        )
         self._flush_interval = max(0.05, flush_interval_seconds)
         self._max_unknown = max(1, max_unknown)
         self._timeout = max(0.1, timeout_seconds)
@@ -177,6 +185,7 @@ class WatcherTelemetry:
             {
                 "sdk_name": "toggle-python",
                 "sdk_version": VERSION,
+                "source_name": self._service_name,
                 "service_name": self._service_name,
                 "source": "sdk_ingest",
                 "events": events,
@@ -190,6 +199,7 @@ class WatcherTelemetry:
             "Authorization": f"Bearer {self._api_key}",
         }
         if self._service_name:
+            headers["X-Toggle-Source-Name"] = self._service_name
             headers["X-Toggle-Service"] = self._service_name
         req = urllib.request.Request(
             self._endpoint,

@@ -58,6 +58,7 @@ export interface ToggleWebClientOptions {
   readonly sseUrl?: string;
   readonly mode?: RefreshMode;
   readonly flagSet?: string;
+  readonly sourceName?: string;
   readonly serviceName?: string;
   readonly getToken?: () => string | null | undefined | Promise<string | null | undefined>;
   readonly getContext?: () => Record<string, unknown>;

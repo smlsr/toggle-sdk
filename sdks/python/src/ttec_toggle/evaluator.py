@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
 import re
 import threading
 import time
@@ -18,7 +19,7 @@ from typing import Any, Mapping
 from ttec_toggle.metrics import ToggleMetrics
 from ttec_toggle.sanitize import sanitize_evaluation_context
 from ttec_toggle.segments import BIG_SEGMENTS_METADATA_KEY, SegmentReplica
-from ttec_toggle.version import user_agent
+from ttec_toggle.version import VERSION, user_agent
 from ttec_toggle.watcher import (
     WatcherTelemetry,
     classify_watcher_outcome,
@@ -561,6 +562,7 @@ class LocalRuleEvaluator:
         initial_flags: dict[str, dict[str, Any]] | None = None,
         endpoint: str = "",
         api_key: str = "",
+        source_name: str = "",
         poll_interval_seconds: float = 10.0,
         timeout_seconds: float = 5.0,
         metrics: ToggleMetrics | None = None,
@@ -572,6 +574,12 @@ class LocalRuleEvaluator:
         self._etag: str = ""
         self._endpoint = endpoint.strip().rstrip("/")
         self._api_key = api_key.strip()
+        self._source_name = (
+            source_name.strip()
+            or (os.getenv("TOGGLE_SOURCE_NAME") or "").strip()
+            or (os.getenv("TOGGLE_SERVICE_NAME") or "").strip()
+            or (os.getenv("OTEL_SERVICE_NAME") or "").strip()
+        )
         self._poll_interval = max(0.05, poll_interval_seconds)
         self._timeout = timeout_seconds
         self._metrics = metrics
@@ -603,7 +611,11 @@ class LocalRuleEvaluator:
         headers = {
             "Accept": "application/json",
             "User-Agent": user_agent(),
+            "X-Toggle-SDK": f"toggle-python/{VERSION}",
         }
+        if self._source_name:
+            headers["X-Toggle-Source-Name"] = self._source_name
+            headers["X-Toggle-Service"] = self._source_name
         if self._api_key:
             headers["X-API-Key"] = self._api_key
             headers["Authorization"] = f"Bearer {self._api_key}"

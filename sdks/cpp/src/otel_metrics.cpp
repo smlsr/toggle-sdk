@@ -106,6 +106,7 @@ void OtelMetricsExporter::Flush() {
               {{"attributes",
                 nlohmann::json::array({
                     {{"key", "service.name"}, {"value", {{"stringValue", service_name_}}}},
+                    {{"key", "toggle.source_name"}, {"value", {{"stringValue", service_name_}}}},
                     {{"key", "service.version"}, {"value", {{"stringValue", std::string(Version())}}}},
                     {{"key", "telemetry.sdk.name"}, {"value", {{"stringValue", std::string(kSdkName)}}}},
                 })}}},
@@ -124,7 +125,9 @@ void OtelMetricsExporter::Flush() {
   req.mtls = mtls_;
   req.headers["Content-Type"] = "application/json";
   req.headers["X-Toggle-Client-Key"] = client_key_;
+  req.headers["X-Toggle-SDK"] = std::string(kSdkName) + "/" + std::string(Version());
   req.headers["User-Agent"] = std::string(kSdkName) + "/" + std::string(Version());
+  ApplyOfrepSourceHeaders(req.headers, service_name_);
   (void)transport_->Send(req);
 }
 

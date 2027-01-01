@@ -222,11 +222,18 @@ class ToggleQtClientTest : public QObject {
     std::mutex reqMu;
     std::vector<LoopbackHttpServer::IncomingRequest> requests;
     std::atomic<bool> revokeSeen{false};
+    std::atomic<bool> sawSourceHeader{false};
 
     LoopbackHttpServer server([&](const LoopbackHttpServer::IncomingRequest& req) {
       {
         std::lock_guard<std::mutex> lock(reqMu);
         requests.push_back(req);
+      }
+      if (req.headers.count("x-toggle-source-name") > 0 &&
+          req.headers.at("x-toggle-source-name") == "qt-agent-workspace" &&
+          req.headers.count("x-toggle-service") > 0 &&
+          req.headers.at("x-toggle-service") == "qt-agent-workspace") {
+        sawSourceHeader.store(true);
       }
       LoopbackHttpServer::OutgoingResponse resp;
       if (req.path == "/ofrep/v1/desktop/revoke") {
@@ -269,6 +276,7 @@ class ToggleQtClientTest : public QObject {
     ToggleDesktopConfig cfg;
     cfg.endpoint = server.BaseUrl();
     cfg.client_key = "tgl_client_dev_qtclienttest12345678";
+    cfg.source_name = "qt-agent-workspace";
     cfg.watcher_enabled = false;
     cfg.poll_interval = std::chrono::milliseconds(60000);
     cfg.device_attributes = {{"appVersion", "2.4.0"}, {"os", "linux"}};
@@ -312,6 +320,7 @@ class ToggleQtClientTest : public QObject {
     QVERIFY(updatedSpy.wait(3000));
     bg1.join();
     QCoreApplication::processEvents();
+    QVERIFY(sawSourceHeader.load());
 
     QVERIFY(syncOk.load());
     QVERIFY(allSlotsOnMainThread.load());

@@ -988,6 +988,7 @@ export class SegmentReplica {
       ...(extra ?? {}),
     };
     if (this.service) {
+      h["X-Toggle-Source-Name"] = this.service;
       h["X-Toggle-Service"] = this.service;
     }
     if (this.apiKey) {
@@ -1003,6 +1004,7 @@ export class SegmentReplica {
       ...(extra ?? {}),
     };
     if (this.service) {
+      h["X-Toggle-Source-Name"] = this.service;
       h["X-Toggle-Service"] = this.service;
     }
     if (this.apiKey && this.endpoint) {
